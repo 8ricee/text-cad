@@ -15,7 +15,18 @@ class PlanTests(unittest.TestCase):
     def setUp(self):
         self.lisp_calls = []
         self.tool_calls = []
-        M._eval_in_acad_lisp = lambda expr, **kw: self.lisp_calls.append(expr) or "OK"
+        self.marks = 5  # UNDO marks that exist before the plan
+        self.back_works = True
+
+        def lisp(expr, **kw):
+            self.lisp_calls.append(expr)
+            if "_Mark" in expr:
+                return str(self.marks)
+            if "_Back" in expr:
+                return str(self.marks if self.back_works else self.marks + 3)
+            return "OK"
+
+        M._eval_in_acad_lisp = lisp
         self._orig = dict(M.HANDLERS)
 
         def fake(name, fail=False):
@@ -76,6 +87,22 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(res["rolled_back_current_sheet"])
         self.assertEqual(res["sheets_saved_before_failure"], 1)
         self.assertIn("_Back", self.lisp_calls[-1])
+        # ACADE adds its own marks: Back must repeat until the count from before the plan, and never go below it.
+        self.assertIn('(while (and (> (getvar "UNDOMARKS") 5)', self.lisp_calls[-1])
+
+    def test_incomplete_rollback_is_reported(self):
+        self.back_works = False
+        M.HANDLERS["acade_build_plc_from_csv"] = self.fake("acade_build_plc_from_csv", fail=True)
+        res = M.tool_acade_execute_plan({"steps": self.plan()})
+        self.assertFalse(res["ok"])
+        self.assertFalse(res["rolled_back_current_sheet"])
+
+    def test_project_activation_is_verified(self):
+        lisp = M._lisp_activate_project("F:/p/Demo.wdp")
+        self.assertIn('(c:wd_makeproj_current "F:/p/Demo.wdp")', lisp)
+        self.assertIn("(exit)", lisp)
+        self.assertNotIn("AEOPENPROJECT", lisp)
+        self.assertEqual(lisp.count("("), lisp.count(")"))
 
     def test_dry_run(self):
         res = M.tool_acade_execute_plan({"steps": self.plan(), "dry_run": True})

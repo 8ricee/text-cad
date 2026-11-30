@@ -37,11 +37,11 @@ class LayoutTests(unittest.TestCase):
     def test_auto_place_first_and_second_dol(self):
         st = L.parse_sheet_dump(HEADER + BUSES)
         x_first = L.allocate_origin_x(st, "DOL_3P")
-        self.assertEqual(x_first, 33.0)  # 25 - (-8)
+        self.assertEqual(x_first, 68.0)  # 25 - (-43): room for the visible DESC1 text
         st2 = L.parse_sheet_dump(HEADER + BUSES + "\n" + dol_objects(x_first))
         x_second = L.allocate_origin_x(st2, "DOL_3P")
-        # occupied right edge = x_first + 30 (PE drop) -> + margin 6 -> + 8 (x_lo offset)
-        self.assertEqual(x_second, x_first + 30 + L.SLOT_MARGIN + 8)
+        # occupied right edge = x_first + 30 (PE drop) -> + margin 6 -> + 43 (x_lo offset)
+        self.assertEqual(x_second, x_first + 30 + L.SLOT_MARGIN + 43)
         L.check_explicit_origin(st2, "DOL_3P", x_second)  # must not raise
 
     def test_explicit_overlap_fails_closed(self):

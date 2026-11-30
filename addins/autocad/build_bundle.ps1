@@ -6,8 +6,11 @@
 .DESCRIPTION
   1. dotnet build -c Release (needs .NET 10 SDK + AutoCAD 2027 installed for the acmgd/acdbmgd/accoremgd references).
   2. Creates <OutDir>\Agy.AutoCadBridge.bundle\{PackageContents.xml, Contents\*.dll}.
-  3. With -Install, copies the bundle to %ProgramData%\Autodesk\ApplicationPlugins (trusted location, needs admin)
+  3. With -Install, copies the bundle to %ProgramFiles%\Autodesk\ApplicationPlugins (needs admin)
      or, with -PerUser, to %APPDATA%\Autodesk\ApplicationPlugins (AutoCAD may ask to trust it; add to TRUSTEDPATHS).
+     Not %ProgramData%: on AutoCAD 2027 a bundle installed there was not loaded (AcAutoLoader gates that folder).
+     Không cài vào %ProgramData%: AutoCAD 2027 không nạp bundle đặt ở đó.
+     Warns about copies of the bridge in the other plug-in folders (an old DLL could load instead of the new one).
   Close AutoCAD before installing: a loaded DLL cannot be overwritten.
 
 .EXAMPLE
@@ -42,9 +45,17 @@ Get-ChildItem $buildDir -File | Where-Object { $_.Extension -in ".dll", ".json",
 Write-Host "Bundle ready: $bundle"
 
 if ($Install) {
-    $root = if ($PerUser) { Join-Path $env:APPDATA "Autodesk\ApplicationPlugins" } else { Join-Path $env:ProgramData "Autodesk\ApplicationPlugins" }
+    # ProgramW6432 is the 64-bit Program Files even when this runs in 32-bit PowerShell.
+    $programFiles = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
+    $root = if ($PerUser) { Join-Path $env:APPDATA "Autodesk\ApplicationPlugins" } else { Join-Path $programFiles "Autodesk\ApplicationPlugins" }
     New-Item -ItemType Directory -Path $root -Force | Out-Null
     $target = Join-Path $root "Agy.AutoCadBridge.bundle"
+    foreach ($base in @($programFiles, $env:ProgramData, $env:APPDATA)) {
+        foreach ($name in @("Agy.AutoCadBridge.bundle", "AgyAutoCadBridge.bundle")) {
+            $other = Join-Path $base "Autodesk\ApplicationPlugins\$name"
+            if (($other -ne $target) -and (Test-Path $other)) { Write-Warning "Another copy of the bridge exists; remove it or the old DLL may load: $other" }
+        }
+    }
     if (Test-Path $target) { Remove-Item $target -Recurse -Force }
     Copy-Item $bundle $root -Recurse
     Write-Host "Installed to $target. Start AutoCAD Electrical, then check: [IO.Directory]::GetFiles('\\.\pipe\') | Select-String agy"

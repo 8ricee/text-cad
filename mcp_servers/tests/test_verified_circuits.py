@@ -36,7 +36,10 @@ class VerifiedCircuitTests(unittest.TestCase):
         cap.install()
         res = M.tool_acade_insert_verified_circuit({"circuit_type": "DOL_3P", "motor_cat": "1LE1001-1BB22", "motor_tag": "-M3"})
         self.assertTrue(res["auto_placed"])
-        self.assertEqual(res["origin_x"], 33.0)
+        self.assertEqual(res["origin_x"], 68.0)
+        # Pin attributes only: "X2TERM*" also matched X2TERMDESC01 and left a 0.5 mm gap at VT0001.
+        self.assertIn('"X2TERM##"', cap.sym_lisp)
+        self.assertNotIn('TERM*"', cap.sym_lisp)
         self.assertEqual(cap.sym_lisp.count('"vt0001"'), 4)
         for term in ("M3.U", "M3.V", "M3.W", "M3.PE"):
             self.assertIn(f'"{term}"', cap.sym_lisp)
@@ -50,7 +53,7 @@ class VerifiedCircuitTests(unittest.TestCase):
     def test_parent_on_sheet_clears_pending(self):
         cap = Capture("DWG|04.dwg\n" + BUSES + "\nOBJ|INSERT|SYMS|VCR1|-K1||300|100|310|110")
         cap.install()
-        res = M.tool_acade_insert_verified_circuit({"circuit_type": "DOL_3P", "origin_x": 60})
+        res = M.tool_acade_insert_verified_circuit({"circuit_type": "DOL_3P", "origin_x": 100})
         self.assertFalse(res["auto_placed"])
         self.assertEqual(res["pending_parents"], [])
 

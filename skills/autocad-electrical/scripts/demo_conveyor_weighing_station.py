@@ -842,7 +842,7 @@ def build_native_acade_project_manifest(project_dir: Path, project_name: str = "
         },
         "verified_circuits_sheet_04": [
             {"circuit_type": "BUS_3PH_N_PE", "bus_ys": [272.0, 265.0, 258.0, 251.0, 244.0]},
-            {"circuit_type": "DOL_3P", "origin_x": 85.0, "mpcb_tag": "-Q2", "contactor_tag": "-K1", "motor_tag": "-M1", "inst": "=PLC1", "desc1": "CONVEYOR MOTOR 4.0KW"},
+            {"circuit_type": "DOL_3P", "origin_x": 91.0, "mpcb_tag": "-Q2", "contactor_tag": "-K1", "motor_tag": "-M1", "inst": "=PLC1", "desc1": "CONVEYOR MOTOR 4.0KW"},
             {"circuit_type": "VFD_3P", "origin_x": 165.0, "mpcb_tag": "-Q6", "vfd_tag": "-U1", "motor_tag": "-M2", "inst": "=PLC1", "desc1": "SINAMICS G120C 4.0KW"},
             {"circuit_type": "PSU_24VDC_PELV", "origin_x": 265.0, "mcb_tag": "-Q3", "psu_tag": "-G1", "phase": "L1", "inst": "=MAIN", "desc1": "SITOP 24VDC 10A PELV"},
         ],

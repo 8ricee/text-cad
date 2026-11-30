@@ -1,5 +1,13 @@
 # Changelog — `autocad-electrical`
 
+## Unreleased — 2026-12-01 (live test on ACADE 2027 / Thử thật trên ACADE 2027)
+- **`acade_execute_plan` rollback:** ACADE sets its own UNDO marks while drawing, so one `UNDO Back` left 11 objects on the sheet while the tool reported success. It now repeats `Back` until `UNDOMARKS` is back to its pre-plan value, and reports `rolled_back_current_sheet=false` otherwise. / Hoàn tác lặp `Back` tới đúng số `UNDOMARKS` trước kế hoạch; chưa về đúng thì báo `false`.
+- **Wire cutting / Cắt dây:** pins are matched with `X?TERM##`; `X?TERM*` also matched `X2TERMDESC01` and left a 0.5 mm gap at the top pin of `VT0001`. The pattern is also changed in `acade_electrical_audit.py` (Gatekeeper not re-run live). Sheets drawn earlier keep the gap. / Bản vẽ cũ vẫn còn khe hở.
+- **Auto placement / Tự đặt mạch:** `x_lo` is now -43 mm for `DOL_3P` and -15 mm for `VFD_3P`, to include visible texts (measured with default texts). On a sheet with the bus macro, the smallest `DOL_3P` `origin_x` is about 90; the demo uses 91.
+- **`acade_project_init`:** `AEOPENPROJECT` did not switch projects, so `AEREBUILDDB` could rebuild another project's database. It now uses `c:wd_makeproj_current` and aborts unless ACADE confirms the requested `.wdp` (switching tested live; the whole tool was not).
+- **`--dump-schemas`:** writes `{name, description, parameters}` (Antigravity format); MCP `tools/list` still uses `inputSchema`.
+- **`build_bundle.ps1`:** installs to `%ProgramFiles%` because ACADE 2027 did not load the bundle from `%ProgramData%`; warns about other copies. / Cài vào `%ProgramFiles%`, cảnh báo bản trùng.
+
 ## v1.11.0 — 2026-11-30
 - **New MCP tools / Tool MCP mới:** `acade_sheet_state` (read free columns, tags, children without parents), `acade_select_devices` (MPCB/contactor/VFD/cable from catalog + `references/electrical-calculations.md`), `acade_execute_plan` (validate-then-run batch, one save per sheet, UNDO rollback).
 - **`acade_insert_verified_circuit`:** auto placement (`origin_x` omitted/`"auto"`), overlap check (fail-closed), auto MPCB from `motor_cat`, field terminals `-X1` + cable marker `-W<n>` for `+FIELD` motors, `pending_parents` + `warnings` in the result; schema now declares `motor_cat`/`mpcb_cat`/`vfd_cat`/`psu_cat`.

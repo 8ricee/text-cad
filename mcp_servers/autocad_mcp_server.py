@@ -381,6 +381,21 @@ def tool_autocad_audit_and_inspect(_args: dict[str, Any]) -> dict[str, Any]:
     return pipe_call(PIPE_NAME, "audit_and_inspect", {}, timeout_s=45.0)
 
 
+def _lisp_activate_project(wdp_posix: str) -> str:
+    """Make a .wdp the active ACADE project and abort unless ACADE confirms it.
+
+    AEOPENPROJECT does not take a path (ACADE 2027: 'Unknown command "WDP"'), so the previous project stayed
+    active and AEREBUILDDB would have rebuilt the database of that other project.
+    """
+    path = _lisp_str(wdp_posix)
+    return (
+        f'(c:wd_makeproj_current {path}) '
+        '(setq _agy_prj (car (c:wd_proj_wdp_data))) '
+        f'(if (or (null _agy_prj) (/= (strcase (vl-string-translate "\\\\" "/" _agy_prj)) (strcase {path}))) '
+        f'(progn (princ "\\n[ACADE_ERR] active project is not the requested .wdp") (exit)))'
+    )
+
+
 def tool_acade_project_init(args: dict[str, Any]) -> dict[str, Any]:
     """Initialize a native .wdp project, create schematic/panel .dwg sheets from matching .dwt, stamp WD_M.SHEET & Title Block, and rebuild Scratch DB."""
     project_dir = Path(args["project_dir"]).resolve()
@@ -475,8 +490,8 @@ def tool_acade_project_init(args: dict[str, Any]) -> dict[str, Any]:
     tool_autocad_open_or_new({"path": str(first_dwg)})
     wdp_posix = wdp_path.as_posix()
     _eval_in_acad_lisp(
-        f'(progn {_lisp_acade_load()} '
-        f'(setvar "FILEDIA" 0) (command "_AEOPENPROJECT" "{wdp_posix}") '
+        f'(progn {_lisp_acade_load()} {_lisp_activate_project(wdp_posix)} '
+        f'(setvar "FILEDIA" 0) '
         f'(command "_AEREBUILDDB") (setvar "FILEDIA" 1) (getvar "DWGNAME"))',
         timeout_sec=50.0,
     )
@@ -509,10 +524,11 @@ def _lisp_trim_wire_under_ent(ent_var: str = "_ent") -> str:
         f'(setq _p2 nil _p8 nil _p4 nil _p1 nil _an (entnext {ent_var})) '
         '(while (and _an (= (cdr (assoc 0 (entget _an))) "ATTRIB")) '
         '(setq _ad (entget _an) _at (strcase (cdr (assoc 2 _ad))) _ap (cdr (assoc 10 _ad))) '
-        '(cond ((wcmatch _at "X2TERM*") (setq _p2 (cons _ap _p2))) '
-        '((wcmatch _at "X8TERM*") (setq _p8 (cons _ap _p8))) '
-        '((wcmatch _at "X4TERM*") (setq _p4 (cons _ap _p4))) '
-        '((wcmatch _at "X1TERM*") (setq _p1 (cons _ap _p1)))) '
+        # "##" = pin number only: "X2TERM*" also matches the X2TERMDESC01 text next to the pin (0.5 mm wire gap on VT0001).
+        '(cond ((wcmatch _at "X2TERM##") (setq _p2 (cons _ap _p2))) '
+        '((wcmatch _at "X8TERM##") (setq _p8 (cons _ap _p8))) '
+        '((wcmatch _at "X4TERM##") (setq _p4 (cons _ap _p4))) '
+        '((wcmatch _at "X1TERM##") (setq _p1 (cons _ap _p1)))) '
         '(setq _an (entnext _an))) '
         '(foreach _t2 _p2 (foreach _t8 _p8 '
         '(if (< (abs (- (car _t2) (car _t8))) 0.25) '
@@ -1874,6 +1890,28 @@ def _plan_save() -> None:
     _eval_in_acad_lisp("(progn " + _lisp_autosave_snippet().strip() + " T)", timeout_sec=60.0)
 
 
+def _plan_set_mark() -> int:
+    """Set the plan's UNDO mark and return how many marks existed before it."""
+    return int(_eval_in_acad_lisp(
+        '(progn (setq _agy_m0 (getvar "UNDOMARKS")) (vl-cmdf "_.UNDO" "_Mark") '
+        '(if (<= (getvar "UNDOMARKS") _agy_m0) (exit)) (itoa _agy_m0))'
+    ))
+
+
+def _plan_rollback(marks_before: int) -> bool:
+    """Undo back to the plan's own mark; True only if UNDOMARKS is back to its value before that mark.
+
+    ACADE sets its own UNDO marks while drawing, so a single Back only reaches the latest of them.
+    Back never runs once the count is down to marks_before, so earlier work is not undone.
+    """
+    left = _eval_in_acad_lisp(
+        f'(progn (setq _agy_prev -1) (while (and (> (getvar "UNDOMARKS") {marks_before}) (/= (getvar "UNDOMARKS") _agy_prev)) '
+        '(setq _agy_prev (getvar "UNDOMARKS")) (vl-cmdf "_.UNDO" "_Back")) (itoa (getvar "UNDOMARKS")))',
+        timeout_sec=120.0,
+    )
+    return int(left) == marks_before
+
+
 def tool_acade_execute_plan(args: dict[str, Any]) -> dict[str, Any]:
     """Validate a whole multi-step plan, then run it with one save per sheet and UNDO rollback of the current sheet on failure."""
     steps = args.get("steps")
@@ -1885,6 +1923,7 @@ def tool_acade_execute_plan(args: dict[str, Any]) -> dict[str, Any]:
 
     results: list[dict[str, Any]] = []
     mark_set = False
+    marks_before = 0
     dirty = False
     sheets_saved = 0
     for i, st in enumerate(steps):
@@ -1895,7 +1934,7 @@ def tool_acade_execute_plan(args: dict[str, Any]) -> dict[str, Any]:
                 sheets_saved += 1
                 dirty = False
             if tool in PLAN_DRAWING_TOOLS and not mark_set:
-                _eval_in_acad_lisp('(vl-cmdf "_.UNDO" "_Mark")')
+                marks_before = _plan_set_mark()
                 mark_set = True
             if "auto_save" in (_tool_schema(tool).get("properties") or {}):
                 a["auto_save"] = False
@@ -1909,8 +1948,7 @@ def tool_acade_execute_plan(args: dict[str, Any]) -> dict[str, Any]:
             rolled_back = False
             if mark_set:
                 try:
-                    _eval_in_acad_lisp('(vl-cmdf "_.UNDO" "_Back")')
-                    rolled_back = True
+                    rolled_back = _plan_rollback(marks_before)
                 except Exception:
                     rolled_back = False
             return {
@@ -2305,12 +2343,17 @@ def _active_tools() -> list[dict[str, Any]]:
 
 
 def dump_schemas(out_dir: Path) -> list[Path]:
-    """Write one <tool>.json per MCP tool (name, description, inputSchema) for clients that keep schema files."""
+    """Write one <tool>.json per MCP tool as {name, description, parameters}.
+
+    Antigravity's schema cache stores the JSON Schema under "parameters"; only the MCP protocol
+    (tools/list) uses "inputSchema".
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
     written = []
     for tool in _active_tools():
         path = out_dir / f"{tool['name']}.json"
-        path.write_text(json.dumps(tool, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        schema = {"name": tool["name"], "description": tool["description"], "parameters": tool["inputSchema"]}
+        path.write_text(json.dumps(schema, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         written.append(path)
     return written
 
