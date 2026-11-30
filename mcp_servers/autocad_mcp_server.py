@@ -1414,10 +1414,58 @@ def tool_acade_sheet_state(args: dict[str, Any]) -> dict[str, Any]:
     return res
 
 
+def _field_interface_lisp(drops: list[tuple[float, str]], y_term: float, y_cable: float, m_tag: str, args: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """Terminals (-X) and cable marker (-W) on the vertical drops to a +FIELD load (SKILL §3/§4: field wiring via terminals + cable).
+
+    drops: [(x, conductor)] e.g. [(x1, "U"), (x2, "V"), (x3, "W"), (x_pe, "PE")]. Returns (lisp_list, warnings).
+    """
+    strip = str(args.get("terminal_strip", "-X1"))
+    cable_tag = str(args.get("cable_tag") or ("-W" + m_tag.lstrip("-+=").lstrip("M") if m_tag.lstrip("-").startswith("M") else "-W1"))
+    term_cat = str(args.get("terminal_cat", "3044199"))
+    pe_cat = str(args.get("pe_terminal_cat", ""))
+    cable_cat = str(args.get("cable_cat", ""))
+    cable_desc = str(args.get("cable_desc", ""))
+    base = m_tag.lstrip("-+=")
+    lisp: list[str] = []
+    warnings: list[str] = []
+    for idx, (x, cond) in enumerate(drops):
+        is_pe = cond == "PE"
+        lisp.append(_build_symbol_lisp(
+            "vt0001",
+            [x, y_term],
+            {"TAGSTRIP": strip, "TERM01": f"{base}.{cond}", "MFG": "PHOENIX CONTACT", "CAT": pe_cat if is_pe else term_cat, "LOC": "+MAIN_PNL"},
+        ))
+        lisp.append(_build_symbol_lisp(
+            "VW01" if idx == 0 else "VW02",
+            [x, y_cable],
+            ({"TAG1": cable_tag, "CAT": cable_cat, "DESC1": cable_desc or f"MOTOR CABLE {m_tag}"} if idx == 0 else {"TAG2": cable_tag}),
+        ))
+    if not pe_cat:
+        warnings.append(f"PE terminal on {strip} for {m_tag} has no catalog number (pass pe_terminal_cat with a verified PE terminal block).")
+    if not cable_cat:
+        warnings.append(f"Cable {cable_tag} has no catalog number (pass cable_cat); size it with acade_select_devices.")
+    return lisp, warnings
+
+
+def _pending_parents(child_tags: list[str], state: "acade_layout.SheetState | None", mdb_path: str | None) -> list[str]:
+    """Child tags whose parent coil is neither on this sheet nor (if mdb_path given) in the project Scratch DB."""
+    known = set(state.parent_tags) if state else set()
+    if mdb_path and Path(mdb_path).exists():
+        try:
+            rows = _odbc_query_mdb(Path(mdb_path), "SELECT DISTINCT TAGNAME FROM [COMP] WHERE PAR1_CHLD2='1'")
+            known |= {str(r[0]) for r in rows}
+        except Exception:
+            pass
+    return sorted(t for t in child_tags if t not in known)
+
+
 def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
     """Insert a verified, DRC-clean industrial circuit macro (BUS_3PH_N_PE, DOL_3P, VFD_3P, PSU_24VDC_PELV) with 100% multi-pole & PELV compliance."""
     ctype = str(args["circuit_type"]).strip().upper()
     layout_note: dict[str, Any] = {}
+    state = None
+    warnings: list[str] = []
+    child_tags: list[str] = []
     if ctype in acade_layout.MACRO_EXTENTS and not args.get("skip_layout_check"):
         state = _read_sheet_state()
         if args.get("origin_x") in (None, "", "auto"):
@@ -1502,6 +1550,10 @@ def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
                 {"TAG1": m_tag, "MFG": "SIEMENS", "CAT": str(args.get("motor_cat", "1LE1001-1BB22")), "LOC": "+FIELD", "INST": inst, "DESC1": desc1},
             ),
         ])
+        fi_lisp, fi_warn = _field_interface_lisp([(x1, "U"), (x2, "V"), (x3, "W"), (x_pe, "PE")], 125.0, 110.0, m_tag, args)
+        sym_lisps.extend(fi_lisp)
+        warnings.extend(fi_warn)
+        child_tags.append(k_tag)
 
     elif ctype == "VFD_3P":
         # Complete 3-pole VFD feeder using VU1_VFD_3P (w=52, h=64): top X2TERM01..03 @ +11,+26,+41; bot X8TERM04..07 @ +8,+20,+32,+44(PE)
@@ -1551,6 +1603,9 @@ def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
                 {"TAG1": m_tag, "MFG": "SIEMENS", "CAT": str(args.get("motor_cat", "1LE1001-1BB22")), "LOC": "+FIELD", "INST": inst, "DESC1": f"MOTOR {m_tag}"},
             ),
         ])
+        fi_lisp, fi_warn = _field_interface_lisp([(x_u, "U"), (x_v, "V"), (x_w, "W"), (x_pe, "PE")], 108.0, 97.0, m_tag, args)
+        sym_lisps.extend(fi_lisp)
+        warnings.extend(fi_warn)
 
     elif ctype == "PSU_24VDC_PELV":
         # Complete IEC 60204-1 Grounded PELV 24VDC Power Supply:
@@ -1717,7 +1772,11 @@ def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
     # Draw smart wires + dots + arrows FIRST, then insert & auto-trim multi-pole symbols SECOND!
     wire_res = tool_acade_draw_smart_wires_and_arrows({"wires": wires, "dots": dots, "arrows": arrows, "auto_save": False})
     sym_res = _run_acade_lisp_checked(" ".join(sym_lisps), ["c:wd_insym2", "c:wd_modattrval"], auto_save=auto_save, timeout_sec=45.0)
-    return {"circuit_type": ctype, **layout_note, "wires_drawn": len(wires), "symbols_groups": len(sym_lisps), "wire_res": wire_res, "sym_res": sym_res}
+    pending = _pending_parents(child_tags, state, args.get("mdb_path"))
+    if pending:
+        warnings.append(f"Child contacts {pending} have no parent coil yet: insert the coil (e.g. PLC DO row with VCR1) or Gatekeeper will report orphaned_child_contacts.")
+    return {"circuit_type": ctype, **layout_note, "wires_drawn": len(wires), "symbols_groups": len(sym_lisps),
+            "pending_parents": pending, "warnings": warnings, "wire_res": wire_res, "sym_res": sym_res}
 
 
 def tool_acade_electrical_audit(args: dict[str, Any]) -> dict[str, Any]:
@@ -1883,6 +1942,13 @@ TOOLS = [
                 "mpcb_cat": {"type": "string", "description": "MPCB catalog number; must have IR_RANGE_A containing motor In (Fail-Closed)."},
                 "vfd_cat": {"type": "string"},
                 "psu_cat": {"type": "string"},
+                "terminal_strip": {"type": "string", "default": "-X1", "description": "Strip for +FIELD motor terminals (TERM01 = <motor>.U/V/W/PE)."},
+                "terminal_cat": {"type": "string", "default": "3044199"},
+                "pe_terminal_cat": {"type": "string", "description": "Verified PE terminal block catalog number (warning if missing)."},
+                "cable_tag": {"type": "string", "description": "Default -W<n> from motor tag -M<n>."},
+                "cable_cat": {"type": "string"},
+                "cable_desc": {"type": "string", "description": "e.g. 4G1.5 mm2 from acade_select_devices."},
+                "mdb_path": {"type": "string", "description": "Project Scratch DB, used to look up parent coils on other sheets."},
                 "bus_ys": {"type": "array", "items": {"type": "number"}, "description": "[y_L1, y_L2, y_L3, y_N, y_PE]"},
                 "mpcb_tag": {"type": "string"},
                 "mcb_tag": {"type": "string"},
