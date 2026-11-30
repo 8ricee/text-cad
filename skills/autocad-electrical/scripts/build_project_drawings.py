@@ -127,24 +127,24 @@ def create_unicode_dxf() -> ezdxf.document.Drawing:
         ("TAGS", 3, "CONTINUOUS", 18),
         ("DESC", 7, "CONTINUOUS", 18),
         ("WIRENO", 40, "CONTINUOUS", 18),
-        ("LOC_BOX", 8, "DASHDOT", 15),
-        ("PWR_L1_BK_2.5", 1, "CONTINUOUS", 35),
+        ("LOCBOX", 8, "DASHDOT", 15),
+        ("PWR_L1_BN_2.5", 1, "CONTINUOUS", 35),
         ("PWR_L2_BK_2.5", 40, "CONTINUOUS", 35),
-        ("PWR_L3_BK_2.5", 5, "CONTINUOUS", 35),
+        ("PWR_L3_GY_2.5", 5, "CONTINUOUS", 35),
         ("PWR_N_BU_2.5", 4, "CONTINUOUS", 35),
         ("PWR_PE_GNYE_2.5", 3, "CONTINUOUS", 35),
         ("CTRL_24VDC_DBU_0.75", 30, "CONTINUOUS", 25),
         ("CTRL_0VDC_BUWH_0.75", 5, "CONTINUOUS", 25),
-        ("SIG_PLC_BU_0.5", 4, "CONTINUOUS", 25),
+        ("SIG_PLC_DBU_0.5", 4, "CONTINUOUS", 25),
         ("SAFE_24VDC_YE_0.75", 40, "CONTINUOUS", 25),
         ("PNL_ENCLOSURE", 7, "CONTINUOUS", 35),
         ("PNL_PLATE", 8, "CONTINUOUS", 25),
         ("PNL_FOOTPRINT", 4, "CONTINUOUS", 25),
         ("PNL_DETAIL", 252, "CONTINUOUS", 15),
         ("PNL_DUCT_RAIL", 9, "CONTINUOUS", 18),
-        ("PNL_BUSBAR_L1", 1, "CONTINUOUS", 35),
-        ("PNL_BUSBAR_L2", 40, "CONTINUOUS", 35),
-        ("PNL_BUSBAR_L3", 5, "CONTINUOUS", 35),
+        ("PNL_BUSBAR_L1", 32, "CONTINUOUS", 35),
+        ("PNL_BUSBAR_L2", 250, "CONTINUOUS", 35),
+        ("PNL_BUSBAR_L3", 8, "CONTINUOUS", 35),
         ("PNL_BUSBAR_PE", 3, "CONTINUOUS", 35),
         ("PNL_HOLE_BOLT", 6, "CONTINUOUS", 20),
         ("PNL_CENTER", 1, "CENTER", 13),
@@ -624,7 +624,7 @@ def build_unified_3d_panel_scene() -> PanelAssembly3D:
     add_stepped_din_device(310, 610, float(fp_q3["W_MM"]), float(fp_q3["H_MM"]), float(fp_q3["D_MM"]), "-Q3", "3", n_top_screws=2, n_bot_screws=2)
     scene.add_box(316, 604, 92, 24, 10, 8, "PNL_BUSBAR_L3", "plate")
 
-    fp_q2 = load_verified_footprint("SIEMENS", "3RV2021-4AA10")
+    fp_q2 = load_verified_footprint("SIEMENS", "3RV2021-1JA10")
     add_stepped_din_device(354, 610, float(fp_q2["W_MM"]), float(fp_q2["H_MM"]), float(fp_q2["D_MM"]), "-Q2", "4", n_top_screws=3, n_bot_screws=3)
     scene.add_cyl(376.5, 605, 120, 11.0, 8, "Z", "PNL_HOLE_BOLT", "plate")
     scene.add_box(358, 623, 120, 37, 12, 6, "PNL_DETAIL", "plate")
@@ -852,9 +852,9 @@ def build_native_acade_project_manifest(project_dir: Path, project_name: str = "
         ],
         "wires_and_arrows_sheet_05": {
             "wires": [
-                {"p1": [85.0, 265.0], "p2": [85.0, 195.0], "layer": "PWR_L1_BK_2.5"},
+                {"p1": [85.0, 265.0], "p2": [85.0, 195.0], "layer": "PWR_L1_BN_2.5"},
                 {"p1": [95.0, 265.0], "p2": [95.0, 195.0], "layer": "PWR_L2_BK_2.5"},
-                {"p1": [105.0, 265.0], "p2": [105.0, 195.0], "layer": "PWR_L3_BK_2.5"},
+                {"p1": [105.0, 265.0], "p2": [105.0, 195.0], "layer": "PWR_L3_GY_2.5"},
                 {"p1": [185.0, 260.0], "p2": [185.0, 200.0], "layer": "CTRL_24VDC_DBU_0.75"},
                 {"p1": [185.0, 200.0], "p2": [185.0, 185.0], "layer": "CTRL_0VDC_BUWH_0.75"},
             ],
@@ -1156,7 +1156,7 @@ def build_sheet_08_busbar_fabrication() -> Path:
 
     prev_bx = 0.0
     for bx in bend_centers:
-        msp.add_line((bx, y1 - 4), (bx, y1 + 34), dxfattribs={"layer": "LOC_BOX"})
+        msp.add_line((bx, y1 - 4), (bx, y1 + 34), dxfattribs={"layer": "LOCBOX"})
         put_text(msp, "BEND 90° R5", bx + 2.0, y1 + 33.0, height=4.2, layer="PNL_DIM")
         add_dim_linear(msp, (prev_bx, y1 + 30), (bx, y1 + 30), ((prev_bx + bx) / 2.0, y1 + 48.0), dimstyle=dstyle)
         prev_bx = bx

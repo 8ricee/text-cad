@@ -6,7 +6,7 @@ Supported modes:
    - Infers Data Type ('Bool' for %I/%Q, 'Int' for %IW/%QW, 'DInt' for %ID/%QD).
    - Generates symbolic tag names from TAG + DESC1 and preserves Vietnamese Unicode comments from DESC2.
 2. --mode tia-to-acade : Convert TIA Portal exported PLC Tags CSV -> ACADE Spreadsheet to PLC I/O CSV
-   - Assigns standard S7-1500 Slot >= 2 and maps standard Wire Type Layers (SIG_PLC_BU_0.5, CTRL_24VDC_DBU_0.75, SAFE_24VDC_YE_0.75).
+   - Assigns standard S7-1500 Slot >= 2 and maps standard Wire Type Layers (SIG_PLC_DBU_0.5, CTRL_24VDC_DBU_0.75, SAFE_24VDC_YE_0.75).
 3. --mode export-aml   : Export hardware rack/slot & I/O tag mapping to AutomationML (.aml) XML for TIA Selection Tool / TIA Portal Openness.
 
 Usage:
@@ -127,7 +127,7 @@ def convert_tia_to_acade(in_csv: Path, out_csv: Path) -> int:
         if "SAFETY" in path_name:
             code, block, slot, wtype, loc_def = "6ES7526-1BH00-0AB0", "VSW12", "4", "SAFE_24VDC_YE_0.75", "+DOOR"
         elif upper_addr.startswith("IW"):
-            code, block, slot, wtype, loc_def = "6ES7531-7KF00-0AB0", "", "5", "SIG_PLC_BU_0.5", "+FIELD"
+            code, block, slot, wtype, loc_def = "6ES7531-7KF00-0AB0", "", "5", "SIG_PLC_DBU_0.5", "+FIELD"
         elif upper_addr.startswith("Q"):
             if tag_alpha.startswith("H"):
                 code, block, slot, wtype, loc_def = "6ES7522-1BH01-0AB0", "VLT1A", "3", "CTRL_24VDC_DBU_0.75", "+DOOR"
@@ -137,11 +137,11 @@ def convert_tia_to_acade(in_csv: Path, out_csv: Path) -> int:
                 code, block, slot, wtype, loc_def = "6ES7522-1BH01-0AB0", "VCR1", "3", "CTRL_24VDC_DBU_0.75", "+MAIN_PNL"
         else:
             if tag_alpha.startswith("K"):
-                code, block, slot, wtype, loc_def = "6ES7521-1BH00-0AB0", "VCR1", "2", "SIG_PLC_BU_0.5", "+MAIN_PNL"
+                code, block, slot, wtype, loc_def = "6ES7521-1BH00-0AB0", "VCR1", "2", "SIG_PLC_DBU_0.5", "+MAIN_PNL"
             elif tag_alpha.startswith("SQ") or tag_alpha.startswith("B"):
-                code, block, slot, wtype, loc_def = "6ES7521-1BH00-0AB0", "VPX1", "2", "SIG_PLC_BU_0.5", "+FIELD"
+                code, block, slot, wtype, loc_def = "6ES7521-1BH00-0AB0", "VPX1", "2", "SIG_PLC_DBU_0.5", "+FIELD"
             else:
-                code, block, slot, wtype, loc_def = "6ES7521-1BH00-0AB0", "VPB11", "2", "SIG_PLC_BU_0.5", "+DOOR"
+                code, block, slot, wtype, loc_def = "6ES7521-1BH00-0AB0", "VPB11", "2", "SIG_PLC_DBU_0.5", "+DOOR"
 
         acade_rows.append(
             {

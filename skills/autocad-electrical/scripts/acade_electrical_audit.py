@@ -1,4 +1,4 @@
-"""AutoCAD Electrical Scratch DB (.mdb) + Electrical Netlist DRC & Layout Gatekeeper v3.2 (Fail-Closed).
+"""AutoCAD Electrical Scratch DB (.mdb) + Electrical Netlist DRC & Layout Gatekeeper v3.3 (Fail-Closed).
 
 Performs BOTH relational Access .mdb verification (via 64-bit ODBC) AND headless geometric +
 electrical netlist Design Rule Checking (DRC) across every project .dwg via accoreconsole.exe.
@@ -20,6 +20,12 @@ Fails closed (passed=False, exit code 2) if ANY metric > 0:
 10. pinlist_overuse_or_dup_pins: Duplicate child contact pins OR child contact count exceeding catalog PINLIST quota!
 11. cross_sheet_sigcode_mismatch: Orphaned Source/Dest arrows, mismatched wire numbers, OR cross-sheet voltage domain shorts (e.g., +24VDC arrow linked to 0VDC/PE/AC)!
 12. duplicate_terminal_numbers: Duplicate terminal numbers on the same strip (INST+LOC+TAGSTRIP)
+13. dwg_not_inspected (v3.3): any project sheet that could not be opened/inspected headlessly
+    (missing file, accoreconsole timeout/crash, no output) -> the audit can never pass "blind".
+14. motor_pe_violations (v3.3): VMO13 bottom PE pin (X8TERM04) unconnected or tied to a non-PE wire.
+
+v3.3 fail-closed rules: accoreconsole.exe missing, --project-dir missing, zero DWGs found, or fewer
+DWGs inspected than sheets listed in the Scratch DB [FILETIME] table => passed=False (exit 2).
 """
 
 from __future__ import annotations
@@ -29,12 +35,31 @@ import base64
 import csv
 import json
 import math
+import os
 import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
 
-ACCORE = Path(r"C:\Program Files\Autodesk\AutoCAD 2027\accoreconsole.exe")
+# Single source of truth for project conventions (SKILL.md §0). Keep in sync with check_conventions.py.
+TITLEBLOCK_ZONE = (235.0, 415.0, 5.0, 45.0)  # X min, X max, Y min, Y max (Paper Space A3)
+FRAME_ZONE = (20.0, 415.0, 5.0, 287.0)
+
+
+def _resolve_accore() -> Path:
+    """Resolve accoreconsole.exe from $ACCORE_PATH, then the newest installed AutoCAD under Program Files."""
+    env = os.environ.get("ACCORE_PATH", "").strip()
+    if env:
+        return Path(env)
+    base = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Autodesk"
+    if base.exists():
+        found = sorted(base.glob("AutoCAD 20*/accoreconsole.exe"), reverse=True)
+        if found:
+            return found[0]
+    return base / "AutoCAD 2027" / "accoreconsole.exe"
+
+
+ACCORE = _resolve_accore()
 CATALOG_SEED_CSV = Path(__file__).resolve().parent.parent / "templates" / "catalog_master_seed.csv"
 
 
@@ -208,8 +233,12 @@ def _audit_dwgs_headless(dwg_paths: list[Path]) -> dict[str, list[dict[str, Any]
         "text_or_attr_overflows": [],
         "panel_layout_violations": [],
         "cross_sheet_sigcode_dwg": [],
+        "dwg_not_inspected": [],
+        "motor_pe_violations": [],
     }
-    if not dwg_paths or not ACCORE.exists():
+    if not ACCORE.exists():
+        raise SystemExit(f"FAIL-CLOSED: accoreconsole.exe not found at {ACCORE} (set ACCORE_PATH).")
+    if not dwg_paths:
         return findings
 
     tmp_dir = Path(tempfile.gettempdir())
@@ -219,6 +248,7 @@ def _audit_dwgs_headless(dwg_paths: list[Path]) -> dict[str, list[dict[str, Any]
 
     for idx0, dp in enumerate(dwg_paths):
         if not dp.exists():
+            findings["dwg_not_inspected"].append({"dwg": dp.name, "reason": "file not found"})
             continue
         out_path.unlink(missing_ok=True)
         out_posix = out_path.as_posix()
@@ -265,7 +295,10 @@ def _audit_dwgs_headless(dwg_paths: list[Path]) -> dict[str, list[dict[str, Any]
       (progn
         (setq _mpins (append _p0 _p2))
         (foreach _mp _mpins
-          (write-line (strcat "MPIN|" _bn "|" _tg "|" (rtos (car _mp) 2 2) "|" (rtos (cadr _mp) 2 2)) _f))))
+          (write-line (strcat "MPIN|" _bn "|" _tg "|" (rtos (car _mp) 2 2) "|" (rtos (cadr _mp) 2 2)) _f))
+        (if (null _p8) (write-line (strcat "MPE|" _bn "|" _tg "|NONE|NONE") _f))
+        (foreach _mp _p8
+          (write-line (strcat "MPE|" _bn "|" _tg "|" (rtos (car _mp) 2 2) "|" (rtos (cadr _mp) 2 2)) _f))))
     (if (= _bn "VU1_VFD_3P")
       (foreach _mp _p2
         (write-line (strcat "MPIN|" _bn "|" _tg "|" (rtos (car _mp) 2 2) "|" (rtos (cadr _mp) 2 2)) _f)))
@@ -317,8 +350,13 @@ def _audit_dwgs_headless(dwg_paths: list[Path]) -> dict[str, list[dict[str, Any]
 _QUIT _Y
 """
         scr_path.write_text(lisp, encoding="ascii")
-        subprocess.run([str(ACCORE), "/i", str(dp), "/s", str(scr_path), "/l", "en-US"], capture_output=True, text=True, timeout=35)
+        try:
+            subprocess.run([str(ACCORE), "/i", str(dp), "/s", str(scr_path), "/l", "en-US"], capture_output=True, text=True, timeout=120)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            findings["dwg_not_inspected"].append({"dwg": dp.name, "reason": f"accoreconsole failed: {exc}"})
+            continue
         if not out_path.exists():
+            findings["dwg_not_inspected"].append({"dwg": dp.name, "reason": "accoreconsole produced no output"})
             continue
 
         lines = out_path.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -328,6 +366,7 @@ _QUIT _Y
         sheet_wires: list[tuple[str, float, float, float, float]] = []
         pass_terms: list[tuple[str, float, float]] = []
         mpin_groups: dict[tuple[str, str], list[tuple[float, float]]] = {}
+        mpe_pins: list[tuple[str, str, float | None, float | None]] = []
         sheet_arrows: list[tuple[str, str, str, float, float]] = []
         has_paper_tb = False
 
@@ -372,9 +411,16 @@ _QUIT _Y
                 sheet_arrows.append((parts[1].strip(), parts[2].strip(), parts[3].strip(), float(parts[4]), float(parts[5])))
             elif kind == "MPIN" and len(parts) >= 5:
                 mpin_groups.setdefault((parts[1], parts[2]), []).append((float(parts[3]), float(parts[4])))
+            elif kind == "MPE" and len(parts) >= 5:
+                if parts[3] == "NONE":
+                    mpe_pins.append((parts[1], parts[2], None, None))
+                else:
+                    mpe_pins.append((parts[1], parts[2], float(parts[3]), float(parts[4])))
             elif kind == "VISATT" and len(parts) >= 6 and not is_panel_sheet:
                 ax, ay = float(parts[3]), float(parts[4])
-                if ax < 20.0 or ax > 415.0 or ay < 5.0 or ay > 286.8 or (ax > 235.0 and ay < 41.0):
+                fx0, fx1, fy0, fy1 = FRAME_ZONE
+                tx0, _tx1, _ty0, ty1 = TITLEBLOCK_ZONE
+                if ax < fx0 or ax > fx1 or ay < fy0 or ay > fy1 - 0.2 or (ax > tx0 and ay < ty1):
                     findings["text_or_attr_overflows"].append({
                         "dwg": dp.name,
                         "block": parts[1],
@@ -420,6 +466,19 @@ _QUIT _Y
             sh_shorts, sh_unprot = _analyze_sheet_netlist_drc(dp.name, sheet_wires, pass_terms, motor_vfd_list)
             findings["short_circuit_nets"].extend(sh_shorts)
             findings["unprotected_3phase_poles"].extend(sh_unprot)
+            for mbn, mtg, mx, my in mpe_pins:
+                if mx is None or my is None:
+                    findings["motor_pe_violations"].append({"dwg": dp.name, "block": mbn, "tag": mtg, "issue": "Motor block has no X8TERM PE pin"})
+                    continue
+                pe_doms = {
+                    _classify_wire_domain(wl)
+                    for wl, wx1, wy1, wx2, wy2 in sheet_wires
+                    if math.hypot(wx1 - mx, wy1 - my) <= 1.5 or math.hypot(wx2 - mx, wy2 - my) <= 1.5
+                }
+                if not pe_doms:
+                    findings["motor_pe_violations"].append({"dwg": dp.name, "block": mbn, "tag": mtg, "issue": "PE pin X8TERM04 not connected"})
+                elif pe_doms != {"PE"}:
+                    findings["motor_pe_violations"].append({"dwg": dp.name, "block": mbn, "tag": mtg, "issue": f"PE pin X8TERM04 tied to non-PE wire(s) {sorted(pe_doms)}"})
             for abn, scode, swno, ax, ay in sheet_arrows:
                 entry = sig_Registry.setdefault(scode.upper(), {"sigcode": scode, "src": 0, "dst": 0, "wirenos": set(), "domains": set(), "dwgs": set()})
                 if "S" in abn[3:5]:
@@ -464,9 +523,8 @@ def _discover_dwg_paths(project_dir: Path | None) -> list[Path]:
             for raw in wdps[0].read_text(encoding="utf-8", errors="replace").splitlines():
                 ln = raw.strip()
                 if ln and not ln.startswith(("*", "+", "?", "=")) and ln.lower().endswith(".dwg"):
-                    cand = target / Path(ln).name
-                    if cand.exists():
-                        ordered.append(cand)
+                    # Keep sheets listed in the .wdp even if missing on disk: they surface as dwg_not_inspected.
+                    ordered.append(target / Path(ln).name)
             if ordered:
                 return ordered
         return sorted(target.glob("*.dwg"))
@@ -474,7 +532,7 @@ def _discover_dwg_paths(project_dir: Path | None) -> list[Path]:
 
 
 def audit_scratch_database(mdb_path: Path, project_dir: Path | None = None) -> dict[str, Any]:
-    """Query ACADE Project Scratch .mdb + run Electrical Netlist DRC & Paper Space Layout Gatekeeper v3.0."""
+    """Query ACADE Project Scratch .mdb + run Electrical Netlist DRC & Paper Space Layout Gatekeeper v3.3."""
     if not mdb_path.exists():
         raise FileNotFoundError(f"Scratch database not found: {mdb_path}")
 
@@ -676,18 +734,23 @@ $conn.Close()
             if ff and Path(ff).exists():
                 dwg_paths.append(Path(ff))
 
-    dwg_findings = _audit_dwgs_headless(dwg_paths) if dwg_paths else {
-        "family_block_misuse_dwg": [],
-        "modelspace_titleblock_violations": [],
-        "unupdated_titleblocks": [],
-        "short_circuit_nets": [],
-        "unprotected_3phase_poles": [],
-        "wires_piercing_symbols": [],
-        "open_circuit_loads": [],
-        "text_or_attr_overflows": [],
-        "panel_layout_violations": [],
-        "cross_sheet_sigcode_dwg": [],
-    }
+    if not dwg_paths:
+        return {
+            "mdb": str(mdb_path.resolve()),
+            "passed": False,
+            "error": "FAIL-CLOSED: no project DWG found to inspect (pass --project-dir pointing at the .wdp folder).",
+        }
+    expected_sheets = len(raw.get("filetime_rows") or [])
+    if expected_sheets and len(dwg_paths) < expected_sheets:
+        return {
+            "mdb": str(mdb_path.resolve()),
+            "passed": False,
+            "error": f"FAIL-CLOSED: only {len(dwg_paths)}/{expected_sheets} project DWGs found on disk.",
+            "dwgs_found": [p.name for p in dwg_paths],
+        }
+
+    dwg_findings = _audit_dwgs_headless(dwg_paths)
+    dwgs_inspected = len(dwg_paths) - len(dwg_findings["dwg_not_inspected"])
 
     fam_misuse = list(raw.get("family_block_misuse") or [])
     if not fam_misuse and dwg_findings["family_block_misuse_dwg"]:
@@ -738,11 +801,14 @@ $conn.Close()
         "open_circuit_loads",
         "text_or_attr_overflows",
         "panel_layout_violations",
+        "dwg_not_inspected",
+        "motor_pe_violations",
     )
 
     counts = {
         "comp_total": int(raw["comp_total"]),
-        "dwgs_inspected": len(dwg_paths),
+        "dwgs_expected": expected_sheets or len(dwg_paths),
+        "dwgs_inspected": dwgs_inspected,
         "missing_catalog": len(raw["missing_catalog"]),
         "duplicate_tags": len(raw["duplicate_tags"]),
         "orphaned_child_contacts": len(raw["orphaned_child_contacts"]),
@@ -760,8 +826,10 @@ $conn.Close()
         "open_circuit_loads": len(dwg_findings["open_circuit_loads"]),
         "text_or_attr_overflows": len(dwg_findings["text_or_attr_overflows"]),
         "panel_layout_violations": len(dwg_findings["panel_layout_violations"]),
+        "dwg_not_inspected": len(dwg_findings["dwg_not_inspected"]),
+        "motor_pe_violations": len(dwg_findings["motor_pe_violations"]),
     }
-    passed = all(counts[k] == 0 for k in check_keys)
+    passed = all(counts[k] == 0 for k in check_keys) and dwgs_inspected == counts["dwgs_expected"] and dwgs_inspected > 0
 
     return {
         "mdb": str(mdb_path.resolve()),
@@ -786,19 +854,21 @@ $conn.Close()
             "open_circuit_loads": dwg_findings["open_circuit_loads"][:10],
             "text_or_attr_overflows": dwg_findings["text_or_attr_overflows"][:10],
             "panel_layout_violations": dwg_findings["panel_layout_violations"][:10],
+            "dwg_not_inspected": dwg_findings["dwg_not_inspected"][:10],
+            "motor_pe_violations": dwg_findings["motor_pe_violations"][:10],
         },
     }
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="ACADE Scratch DB + Electrical Netlist DRC & Layout Gatekeeper v3.2 (Fail-Closed)")
+    parser = argparse.ArgumentParser(description="ACADE Scratch DB + Electrical Netlist DRC & Layout Gatekeeper v3.3 (Fail-Closed)")
     parser.add_argument("--mdb", type=Path, required=True, help="Path to <project>.mdb Scratch Database")
-    parser.add_argument("--project-dir", type=Path, default=None, help="Optional project folder or 01_Drawings folder for DWG DRC")
+    parser.add_argument("--project-dir", type=Path, required=True, help="Project folder (containing the .wdp) or its 01_Drawings folder")
     args = parser.parse_args()
 
     result = audit_scratch_database(args.mdb, args.project_dir)
     print(json.dumps(result, indent=2, ensure_ascii=False))
-    if not result["passed"]:
+    if not result.get("passed"):
         raise SystemExit(2)
 
 

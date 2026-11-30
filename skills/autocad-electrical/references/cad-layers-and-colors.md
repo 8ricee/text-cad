@@ -12,6 +12,10 @@ Quy chuẩn phân bổ **Layer**, **Thuộc tính Wire Type (`COLOR` + `SIZE`)**
 > **Quy chuẩn chọn Profile màu dây 3 pha (chọn 1 Profile nhất quán cho toàn dự án, không trộn lẫn):**
 > - **Profile A (IEC 60445 — Mặc định Quốc tế / EU):** `L1 = BN (Brown)`, `L2 = BK (Black)`, `L3 = GY (Grey)`, `N = BU (Blue)`, `PE = GNYE`.
 > - **Profile B (TCVN — Dự án nội địa Việt Nam):** `L1 = RD (Red)`, `L2 = YE (Yellow)`, `L3 = BU (Blue)`, `N = BK (Black)` hoặc `BU`, `PE = GNYE`.
+>
+> **Mặc định của Skill = Profile A** (khai báo tại `SKILL.md §0 COLOR_PROFILE`). Các macro MCP vẽ `PWR_L1_BN_2.5`, `PWR_L2_BK_2.5`, `PWR_L3_GY_2.5`. Đổi sang Profile B phải đổi **đồng thời** tên Layer dây pha, màu `PNL_BUSBAR_L1..L3` và cột `COLOR` của Wire Type.
+>
+> **Màu xanh (`BU`/`LBU`, Light Blue) chỉ dành cho dây Trung tính `N`** (IEC 60204-1 §13.2.3). Mạch điều khiển DC dùng **`DBU` (Dark Blue)** (IEC 60204-1 §13.2.4) — cấm dùng `BU` cho dây tín hiệu/điều khiển.
 
 | Tên Layer (`Wire Type`) | Profile A (IEC 60445) | Profile B (TCVN) | Cột `Size` (ACADE) | Ý nghĩa mạch | Mã màu CAD (ACI) | Độ dày nét in | Kiểu nét (`Linetype`) |
 | :--- | :---: | :---: | :---: | :--- | :--- | :---: | :--- |
@@ -24,7 +28,8 @@ Quy chuẩn phân bổ **Layer**, **Thuộc tính Wire Type (`COLOR` + `SIZE`)**
 | `CTRL_220AC_WH_1.0` | `WH` / `BU` | `WH` / `BU` | `1.0mm²` | Điều khiển N (220VAC) | `4` (Cyan) | `0.25 mm` | `CONTINUOUS` |
 | `CTRL_24VDC_DBU_0.75` | `DBU` (Dark Blue) | `DBU` / `RD` | `0.75mm²` | Nguồn +24VDC & DO | `30` (Orange) | `0.25 mm` | `CONTINUOUS` |
 | `CTRL_0VDC_BUWH_0.75` | `BU/WH` (Blue-White) | `BU/WH` | `0.75mm²` | Nguồn 0VDC Common (PELV) | `5` (Blue) | `0.25 mm` | `CONTINUOUS` |
-| `SIG_PLC_BU_0.5` | `BU` (Blue) | `BU` | `0.5mm²` | Tín hiệu PLC DI / AI | `3` (Green) hoặc `4` (Cyan) | `0.25 mm` | `CONTINUOUS` |
+| `SIG_PLC_DBU_0.5` | `DBU` (Dark Blue) | `DBU` | `0.5mm²` | Tín hiệu PLC DI / AI (DC) | `3` (Green) | `0.25 mm` | `CONTINUOUS` |
+| `PWR_STAR_BK_2.5` | `BK` | `BK` | `2.5mm²` *(theo tải)* | Cầu nối điểm sao (Y-Δ), sau công-tắc-tơ sao | `7` (White/Black) | `0.35 mm` | `CONTINUOUS` |
 | `SAFE_24VDC_YE_0.75` | `YE` (Yellow) | `YE` | `0.75mm²` | Mạch Safety 2 kênh (E-Stop / F-DI) | `40` (Dark Yellow) | `0.25 mm` | `CONTINUOUS` |
 
 ### B. Layer Ký hiệu, Chữ & Khung bản vẽ (Schematic Elements)
@@ -33,7 +38,8 @@ Quy chuẩn phân bổ **Layer**, **Thuộc tính Wire Type (`COLOR` + `SIZE`)**
 | `SYMS` | Ký hiệu thiết bị Icon Menu | `7` (White/Black) | `0.25 mm` | `CONTINUOUS` |
 | `TAGS` / `DESC` | Tên thiết bị (`TAG1`) & Mô tả | `7` hoặc `3` (Green) | `0.18 mm` | `CONTINUOUS` |
 | `WIRENO` | Số dây (`Wire Number`) | `40` / `30` (Dark Yellow/Orange) hoặc `7` | `0.18 mm` | `CONTINUOUS` |
-| `LOC_BOX` / `MECH_LINK` | Đường bao vùng lắp đặt (`+LOC`) / Liên động cơ khí | `8` (Grey) | `0.15 mm` | `DASHDOT` / `DASHED` |
+| `LOCBOX` / `LINK` | Đường bao vùng lắp đặt (`+LOC`) / Liên động cơ khí *(trùng `.wdp ?[58]` / `?[44]`)* | `8` (Grey) | `0.15 mm` | `DASHDOT` / `DASHED` |
+| `GRID_TABLE` | Đường kẻ bảng (chỉ cho bảng `AcDbTable` sinh từ `.mdb`) | `8` (Grey) | `0.18 mm` | `CONTINUOUS` |
 | `BORDER` | Khung bản vẽ & Khung tên (`Title Block`) | `7` (White/Black) | `0.50 mm` | `CONTINUOUS` |
 
 ---
@@ -46,9 +52,10 @@ Quy chuẩn phân bổ **Layer**, **Thuộc tính Wire Type (`COLOR` + `SIZE`)**
 | `PNL_PLATE` | Tấm lắp thiết bị (Mounting Plate) | `8` (Dark Grey) | `0.25 mm` | `CONTINUOUS` |
 | `PNL_FOOTPRINT` | Hình chiếu thiết bị (`AEFOOTPRINT`) | `4` (Cyan) hoặc `7` | `0.25 mm` | `CONTINUOUS` |
 | `PNL_DUCT_RAIL` | Thanh DIN Rail & Máng cáp (Wire Duct) | `9` (Light Grey) | `0.18 mm` | `CONTINUOUS` |
-| `PNL_BUSBAR_L1` | Thanh cái đồng Pha L1 | `1` (Red) | `0.35 mm` | `CONTINUOUS` |
-| `PNL_BUSBAR_L2` | Thanh cái đồng Pha L2 | `40` / `30` (Dark Yellow/Orange) | `0.35 mm` | `CONTINUOUS` |
-| `PNL_BUSBAR_L3` | Thanh cái đồng Pha L3 | `5` (Blue) | `0.35 mm` | `CONTINUOUS` |
+| `PNL_DETAIL` | Chi tiết cơ khí phụ (vỏ tủ, gân, khung) trong hình chiếu Panel | `252` (Grey) | `0.15 mm` | `CONTINUOUS` |
+| `PNL_BUSBAR_L1` | Thanh cái đồng Pha L1 | Profile A: `32` (Brown) · Profile B: `1` (Red) | `0.35 mm` | `CONTINUOUS` |
+| `PNL_BUSBAR_L2` | Thanh cái đồng Pha L2 | Profile A: `250` (Black/Dark Grey) · Profile B: `40` / `30` (Dark Yellow/Orange) | `0.35 mm` | `CONTINUOUS` |
+| `PNL_BUSBAR_L3` | Thanh cái đồng Pha L3 | Profile A: `8` (Grey) · Profile B: `5` (Blue) | `0.35 mm` | `CONTINUOUS` |
 | `PNL_BUSBAR_N` | Thanh cái Trung tính `N` | `4` (Cyan) | `0.35 mm` | `CONTINUOUS` |
 | `PNL_BUSBAR_PE` | Thanh cái Tiếp địa `PE` | `3` (Green) | `0.35 mm` | `CONTINUOUS` |
 | `PNL_HOLE_BOLT` | Lỗ đột Busbar & Bu-lông | `6` (Magenta) | `0.20 mm` | `CONTINUOUS` |

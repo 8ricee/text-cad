@@ -30,7 +30,8 @@ SERVER_INFO = {"name": "autocad-direct", "version": "3.0.0"}
 PROTOCOL_VERSION = "2024-11-05"
 PIPE_NAME = "agy-autocad-direct"
 
-SKILL_ROOT = Path(r"C:\Users\Gaadz\.gemini\config\skills\autocad-electrical")
+# <config>/mcp_servers/autocad_mcp_server.py -> <config>/skills/autocad-electrical (override with ACADE_SKILL_ROOT)
+SKILL_ROOT = Path(os.environ.get("ACADE_SKILL_ROOT") or (Path(__file__).resolve().parent.parent / "skills" / "autocad-electrical"))
 TEMPLATE_DWT = SKILL_ROOT / "templates" / "TEMPLATE_IEC_A3.dwt"
 TEMPLATE_PANEL_DWT = SKILL_ROOT / "templates" / "TEMPLATE_PANEL_LAYOUT_A3.dwt"
 TEMPLATE_WDP = SKILL_ROOT / "templates" / "TEMPLATE_PROJECT.wdp"
@@ -218,6 +219,16 @@ def _run_acade_lisp_checked(lisp_body: str, req_fns: list[str], auto_save: bool 
 
 def _lisp_str(val: str) -> str:
     return '"' + str(val).replace("\\", "/").replace('"', '\\"') + '"'
+
+
+def _set_layer_lisp(layer_expr: str) -> str:
+    """AutoLISP that creates the layer if missing (wire layers may not exist in older .dwt files), then makes it current."""
+    return (
+        f'(if (not (tblobjname "LAYER" {layer_expr})) '
+        f'(entmake (list \'(0 . "LAYER") \'(100 . "AcDbSymbolTableRecord") \'(100 . "AcDbLayerTableRecord") '
+        f'(cons 2 {layer_expr}) \'(70 . 0) \'(62 . 7) \'(6 . "CONTINUOUS")))) '
+        f'(setvar "CLAYER" {layer_expr}) '
+    )
 
 
 def _odbc_query_mdb(mdb_path: Path, sql: str) -> list[list[str]]:
@@ -544,7 +555,7 @@ def _build_symbol_lisp(
     """Build AutoLISP to insert 1-pole or multi-pole (2P/3P/4P) linked IEC symbols and cut all phase wires."""
     bn_up = block_name.upper().removesuffix(".DWG")
     x0, y0 = float(pt[0]), float(pt[1])
-    # Guard 0: Enforce Safe Schematic Viewport Drawing Zone (X in [25..405], Y in [12..276], outside Title Block [235..415, 5..41])
+    # Guard 0: Enforce Safe Schematic Viewport Drawing Zone (X in [25..405], Y in [12..276], outside Title Block [235..415, 5..45])
     max_x = x0 + max(0, poles - 1) * pole_spacing
     if x0 < 22.0 or max_x > 410.0 or y0 < 10.0 or y0 > 278.0:
         raise ValueError(
@@ -552,7 +563,7 @@ def _build_symbol_lisp(
         )
     if max_x > 232.0 and y0 < 45.0:
         raise ValueError(
-            f"Title Block Clash: Symbol '{block_name}' at ({x0}, {y0}) intrudes into Paper Space Title Block zone [235..415, 5..41]!"
+            f"Title Block Clash: Symbol '{block_name}' at ({x0}, {y0}) intrudes into Paper Space Title Block zone [235..415, 5..45]!"
         )
 
     is_child_blk = (len(bn_up) >= 4 and bn_up[0] in ("H", "V") and bn_up[3] == "2") or bn_up in ("VW02", "HW02")
@@ -681,7 +692,7 @@ def tool_acade_draw_smart_wires_and_arrows(args: dict[str, Any]) -> dict[str, An
         p1, p2 = w["p1"], w["p2"]
         lyr = w["layer"]
         wire_exprs.append(
-            f'(setvar "CLAYER" {_lisp_str(lyr)}) '
+            _set_layer_lisp(_lisp_str(lyr)) +
             f'(c:wd_wire_quik \'({float(p1[0])} {float(p1[1])} 0.0) \'({float(p2[0])} {float(p2[1])} 0.0) nil)'
         )
 
@@ -717,6 +728,8 @@ V_TO_H_PLC_RUNG_SYMBOL = {
     "VSW12": "HSW12",
     "VPX1": "HPX1",
     "VCR1": "HCR1",
+    "VCR21": "HCR21",
+    "VPB22": "HPB22",
     "VLT1A": "HLT1A",
     "VSV1": "HSV1",
     "VY1": "HSV1",
@@ -740,6 +753,9 @@ def tool_acade_build_plc_from_csv(args: dict[str, Any]) -> dict[str, Any]:
                     f"Invalid fake PLC module name '{blk}' in BLOCK column. "
                     "Use real iec-60617 peripheral symbols (e.g., HCR1, HPB11, HLT1A, HSW12) or leave blank."
                 )
+            tag = (row.get("TAG") or "").strip()
+            if ":" in tag or " " in tag:
+                raise ValueError(f"Invalid TAG '{tag}' in PLC CSV: ':' and spaces are not allowed (put channel info in DESC3).")
             rows.append(row)
 
     modules: dict[tuple[str, str, str], list[dict[str, str]]] = {}
@@ -800,7 +816,7 @@ def tool_acade_build_plc_from_csv(args: dict[str, Any]) -> dict[str, Any]:
             cy = my - 20.0 - ch_idx * 20.0
             addr = (row.get("ADDRESS") or "").strip()
             tdesc = (row.get("TERMDESC") or "").strip()
-            wtype = (row.get("WIRETYPE") or "SIG_PLC_BU_0.5").strip()
+            wtype = (row.get("WIRETYPE") or "SIG_PLC_DBU_0.5").strip()
             raw_blk = (row.get("BLOCK") or "").strip().upper()
             blk = V_TO_H_PLC_RUNG_SYMBOL.get(raw_blk, raw_blk)
 
@@ -822,7 +838,7 @@ def tool_acade_build_plc_from_csv(args: dict[str, Any]) -> dict[str, Any]:
                 pe_x = mx - 68.0
                 # Wire segment 1: HP1WA-D X4TERM_ (mx-7.0) -> ht0001 X1TERM01 (term_x+1.25)
                 lisp_parts.append(
-                    f'(setvar "CLAYER" {_lisp_str(wtype)}) '
+                    _set_layer_lisp(_lisp_str(wtype)) +
                     f'(c:wd_wire_quik \'({mx - 7.0} {cy} 0.0) \'({term_x + 1.25} {cy} 0.0) nil)'
                 )
                 # Insert intermediate terminal ht0001 (-X1 / -X2 / -X3)
@@ -841,7 +857,7 @@ def tool_acade_build_plc_from_csv(args: dict[str, Any]) -> dict[str, Any]:
                 )
                 # Wire segment 2: ht0001 X4TERM01 (term_x-1.25) -> H* peripheral X1TERM02 (pe_x+7.5)
                 lisp_parts.append(
-                    f'(setvar "CLAYER" {_lisp_str(wtype)}) '
+                    _set_layer_lisp(_lisp_str(wtype)) +
                     f'(c:wd_wire_quik \'({term_x - 1.25} {cy} 0.0) \'({pe_x + 7.5} {cy} 0.0) nil)'
                 )
                 # Insert horizontal peripheral symbol (X4TERM01 @ -7.5, X1TERM02 @ +7.5) with default MFG/CAT if omitted
@@ -861,7 +877,7 @@ def tool_acade_build_plc_from_csv(args: dict[str, Any]) -> dict[str, Any]:
                 lisp_parts.append(
                     f'(setq _pe (c:wd_insym2 {_lisp_str(blk)} \'({pe_x} {cy} 0.0) 1.0 nil)) '
                     f'(if _pe (progn '
-                    f'(c:wd_modattrval _pe "TAG1" {_lisp_str(row.get("TAG", ""))} nil) '
+                    f'(c:wd_modattrval _pe {_lisp_str("TAG2" if (len(blk) >= 4 and blk[3] == "2") else "TAG1")} {_lisp_str(row.get("TAG", ""))} nil) '
                     f'(c:wd_modattrval _pe "MFG" {_lisp_str(def_mfg)} nil) '
                     f'(c:wd_modattrval _pe "CAT" {_lisp_str(def_cat)} nil) '
                     f'(c:wd_modattrval _pe "DESC1" {_lisp_str(row.get("DESC1", ""))} nil) '
@@ -872,7 +888,7 @@ def tool_acade_build_plc_from_csv(args: dict[str, Any]) -> dict[str, Any]:
                 )
                 # Wire segment 3 (Closed-Circuit Return / Supply): H* X4TERM01 (pe_x-7.5) -> Common Rail (rail_x)
                 lisp_parts.append(
-                    f'(setvar "CLAYER" {_lisp_str(common_layer)}) '
+                    _set_layer_lisp(_lisp_str(common_layer)) +
                     f'(c:wd_wire_quik \'({pe_x - 7.5} {cy} 0.0) \'({rail_x} {cy} 0.0) nil)'
                 )
             else:
@@ -881,7 +897,7 @@ def tool_acade_build_plc_from_csv(args: dict[str, Any]) -> dict[str, Any]:
                 t_strip = str(args.get("terminal_strip") or (f"-X{rack_idx + 1}" if rack_idx > 0 else ("-X3" if is_do_mod else "-X2")))
                 t_num = f"S{slot}.{ch_idx + 1}"
                 lisp_parts.append(
-                    f'(setvar "CLAYER" {_lisp_str(wtype)}) '
+                    _set_layer_lisp(_lisp_str(wtype)) +
                     f'(c:wd_wire_quik \'({mx - 7.0} {cy} 0.0) \'({term_x + 1.25} {cy} 0.0) nil) '
                     f'(setq _tm (c:wd_insym2 "ht0001" \'({term_x} {cy} 0.0) 1.0 nil)) '
                     f'(if _tm (progn '
@@ -900,7 +916,7 @@ def tool_acade_build_plc_from_csv(args: dict[str, Any]) -> dict[str, Any]:
             pts_y = [top_y, *wired_ys]
             for ya, yb in zip(pts_y[:-1], pts_y[1:]):
                 lisp_parts.append(
-                    f'(setvar "CLAYER" {_lisp_str(common_layer)}) '
+                    _set_layer_lisp(_lisp_str(common_layer)) +
                     f'(c:wd_wire_quik \'({rail_x} {ya} 0.0) \'({rail_x} {yb} 0.0) nil)'
                 )
             for ty in wired_ys[:-1]:
@@ -1192,7 +1208,7 @@ def tool_acade_place_db_reports_on_drawing(args: dict[str, Any]) -> dict[str, An
                 mdb_path,
                 "SELECT WIRENO, TAGSTRIP, TERM, LOC, INST FROM [TERMS] WHERE WIRENO IS NOT NULL AND WIRENO<>'' ORDER BY WIRENO, TAGSTRIP, TERM",
             )
-            raw_rows = [[r[0], r[1], r[2], r[3], r[4], "BU", "0.75", "CTRL_24VDC_DBU_0.75"] for r in term_rows]
+            raw_rows = [[r[0], r[1], r[2], r[3], r[4], "DBU", "0.75", "CTRL_24VDC_DBU_0.75"] for r in term_rows]
         except Exception:
             pass
         if not raw_rows:
@@ -1201,7 +1217,7 @@ def tool_acade_place_db_reports_on_drawing(args: dict[str, Any]) -> dict[str, An
                     mdb_path,
                     "SELECT ADDR, TAGNAME, TERM, TERMDESC, DESCA FROM [PLCIO] WHERE ADDR IS NOT NULL AND ADDR<>'' ORDER BY TAGNAME, ADDR",
                 )
-                raw_rows = [[r[0], r[1], r[2], r[3], r[4], "BU", "0.5", "SIG_PLC_BU_0.5"] for r in plc_rows]
+                raw_rows = [[r[0], r[1], r[2], r[3], r[4], "DBU", "0.5", "SIG_PLC_DBU_0.5"] for r in plc_rows]
             except Exception:
                 pass
 
@@ -1301,6 +1317,40 @@ def tool_acade_insert_cable_and_jumper(args: dict[str, Any]) -> dict[str, Any]:
     return _run_acade_lisp_checked(lisp_body, ["c:wd_insym2", "c:wd_modattrval"], auto_save=auto_save)
 
 
+def _load_catalog_rows() -> dict[str, dict[str, str]]:
+    import csv as _csv
+
+    seed = SKILL_ROOT / "templates" / "catalog_master_seed.csv"
+    if not seed.exists():
+        return {}
+    with seed.open("r", encoding="utf-8-sig", newline="") as f:
+        return {(r.get("CAT") or "").strip().upper(): r for r in _csv.DictReader(f)}
+
+
+def _parse_amps(val: str) -> float | None:
+    import re as _re
+
+    m = _re.search(r"(\d+(?:\.\d+)?)\s*A\b", val or "", _re.IGNORECASE)
+    return float(m.group(1)) if m else None
+
+
+def _check_overload_range(mpcb_cat: str, motor_cat: str) -> None:
+    """Fail-closed: the MPCB thermal setting range must contain the motor rated current (Ir_min <= In <= Ir_max)."""
+    cat = _load_catalog_rows()
+    mp, mo = cat.get(mpcb_cat.strip().upper()), cat.get(motor_cat.strip().upper())
+    if not mp or not mo:
+        raise ValueError(f"Overload check: '{mpcb_cat}' or '{motor_cat}' missing from catalog_master_seed.csv (Fail-Closed).")
+    rng = (mp.get("IR_RANGE_A") or "").strip()
+    i_n = _parse_amps(mo.get("RATING2", ""))
+    if not rng or "-" not in rng or i_n is None:
+        raise ValueError(f"Overload check: missing IR_RANGE_A for '{mpcb_cat}' or RATING2 for '{motor_cat}' (Fail-Closed).")
+    lo, hi = (float(v) for v in rng.split("-", 1))
+    if not (lo <= i_n <= hi):
+        raise ValueError(
+            f"Overload range mismatch: MPCB '{mpcb_cat}' setting {lo:g}-{hi:g} A does not contain motor '{motor_cat}' In={i_n:g} A."
+        )
+
+
 def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
     """Insert a verified, DRC-clean industrial circuit macro (BUS_3PH_N_PE, DOL_3P, VFD_3P, PSU_24VDC_PELV) with 100% multi-pole & PELV compliance."""
     ctype = str(args["circuit_type"]).strip().upper()
@@ -1317,9 +1367,9 @@ def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
     if ctype == "BUS_3PH_N_PE":
         x_end = float(args.get("x_end", 395.0))
         bus_defs = [
-            (y_l1, "PWR_L1_BK_2.5", "L1", "BUS_L1_400VAC"),
+            (y_l1, "PWR_L1_BN_2.5", "L1", "BUS_L1_400VAC"),
             (y_l2, "PWR_L2_BK_2.5", "L2", "BUS_L2_400VAC"),
-            (y_l3, "PWR_L3_BK_2.5", "L3", "BUS_L3_400VAC"),
+            (y_l3, "PWR_L3_GY_2.5", "L3", "BUS_L3_400VAC"),
             (y_n, "PWR_N_BU_2.5", "N", "BUS_N_400VAC"),
             (y_pe, "PWR_PE_GNYE_2.5", "PE", "BUS_PE"),
         ]
@@ -1335,6 +1385,7 @@ def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
             arrows.append({"kind": "source", "point": [x_end, by], "sigcode": sig, "wireno": term_lbl})
 
     elif ctype == "DOL_3P":
+        _check_overload_range(str(args.get("mpcb_cat", "3RV2021-1JA10")), str(args.get("motor_cat", "1LE1001-1BB22")))
         # Complete 3-pole DOL motor feeder: 3P MPCB (-Q*) + 3P Contactor Contacts (-K*) + Motor (-M*) + isolated PE wire to bottom X8TERM04!
         x1, x2, x3, x_pe = x0, x0 + 10.0, x0 + 20.0, x0 + 30.0
         q_tag = str(args.get("mpcb_tag", "-Q2"))
@@ -1345,11 +1396,11 @@ def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
         m_y = 85.0
         # 3 phase vertical drops from L1, L2, L3 down to just above motor, then angled cleanly to VMO13 pins (-6.4,+3.9), (0,+7.5), (+6.4,+3.9)
         wires.extend([
-            {"p1": [x1, y_l1], "p2": [x1, m_y + 12.0], "layer": "PWR_L1_BK_2.5"},
-            {"p1": [x1, m_y + 12.0], "p2": [x2 - 6.4, m_y + 3.9], "layer": "PWR_L1_BK_2.5"},
+            {"p1": [x1, y_l1], "p2": [x1, m_y + 12.0], "layer": "PWR_L1_BN_2.5"},
+            {"p1": [x1, m_y + 12.0], "p2": [x2 - 6.4, m_y + 3.9], "layer": "PWR_L1_BN_2.5"},
             {"p1": [x2, y_l2], "p2": [x2, m_y + 7.5], "layer": "PWR_L2_BK_2.5"},
-            {"p1": [x3, y_l3], "p2": [x3, m_y + 12.0], "layer": "PWR_L3_BK_2.5"},
-            {"p1": [x3, m_y + 12.0], "p2": [x2 + 6.4, m_y + 3.9], "layer": "PWR_L3_BK_2.5"},
+            {"p1": [x3, y_l3], "p2": [x3, m_y + 12.0], "layer": "PWR_L3_GY_2.5"},
+            {"p1": [x3, m_y + 12.0], "p2": [x2 + 6.4, m_y + 3.9], "layer": "PWR_L3_GY_2.5"},
             # Dedicated PE drop at x_pe (NEVER touching L1/L2/L3!) going under motor to bottom PE pin X8TERM04 @ (x2, m_y - 7.5)
             {"p1": [x_pe, y_pe], "p2": [x_pe, m_y - 14.0], "layer": "PWR_PE_GNYE_2.5"},
             {"p1": [x_pe, m_y - 14.0], "p2": [x2, m_y - 14.0], "layer": "PWR_PE_GNYE_2.5"},
@@ -1360,7 +1411,7 @@ def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
             _build_symbol_lisp(
                 "VCB11Q13",
                 [x1, 215.0],
-                {"TAG1": q_tag, "MFG": "SIEMENS", "CAT": str(args.get("mpcb_cat", "3RV2021-4AA10")), "LOC": "+MAIN_PNL", "INST": inst, "DESC1": f"MPCB {m_tag}"},
+                {"TAG1": q_tag, "MFG": "SIEMENS", "CAT": str(args.get("mpcb_cat", "3RV2021-1JA10")), "LOC": "+MAIN_PNL", "INST": inst, "DESC1": f"MPCB {m_tag}"},
                 poles=3,
                 pole_spacing=10.0,
             ),
@@ -1389,19 +1440,19 @@ def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
         x_u, x_v, x_w, x_pe = u_x + 8.0, u_x + 20.0, u_x + 32.0, u_x + 44.0
         m_y = 75.0
         wires.extend([
-            {"p1": [x_l1, y_l1], "p2": [x_l1, u_y + 69.0], "layer": "PWR_L1_BK_2.5"},
+            {"p1": [x_l1, y_l1], "p2": [x_l1, u_y + 69.0], "layer": "PWR_L1_BN_2.5"},
             {"p1": [x_l2, y_l2], "p2": [x_l2, u_y + 69.0], "layer": "PWR_L2_BK_2.5"},
-            {"p1": [x_l3, y_l3], "p2": [x_l3, u_y + 69.0], "layer": "PWR_L3_BK_2.5"},
+            {"p1": [x_l3, y_l3], "p2": [x_l3, u_y + 69.0], "layer": "PWR_L3_GY_2.5"},
             # VFD chassis PE from PE bus around right side to bottom PE pin (x_pe, u_y - 5.0)
             {"p1": [u_x + 58.0, y_pe], "p2": [u_x + 58.0, u_y - 12.0], "layer": "PWR_PE_GNYE_2.5"},
             {"p1": [u_x + 58.0, u_y - 12.0], "p2": [x_pe, u_y - 12.0], "layer": "PWR_PE_GNYE_2.5"},
             {"p1": [x_pe, u_y - 12.0], "p2": [x_pe, u_y - 5.0], "layer": "PWR_PE_GNYE_2.5"},
             # VFD U, V, W outputs to VMO13 @ (x_v, m_y) + Motor PE to bottom X8TERM04
-            {"p1": [x_u, u_y - 5.0], "p2": [x_u, m_y + 12.0], "layer": "PWR_L1_BK_2.5"},
-            {"p1": [x_u, m_y + 12.0], "p2": [x_v - 6.4, m_y + 3.9], "layer": "PWR_L1_BK_2.5"},
+            {"p1": [x_u, u_y - 5.0], "p2": [x_u, m_y + 12.0], "layer": "PWR_L1_BN_2.5"},
+            {"p1": [x_u, m_y + 12.0], "p2": [x_v - 6.4, m_y + 3.9], "layer": "PWR_L1_BN_2.5"},
             {"p1": [x_v, u_y - 5.0], "p2": [x_v, m_y + 7.5], "layer": "PWR_L2_BK_2.5"},
-            {"p1": [x_w, u_y - 5.0], "p2": [x_w, m_y + 12.0], "layer": "PWR_L3_BK_2.5"},
-            {"p1": [x_w, m_y + 12.0], "p2": [x_v + 6.4, m_y + 3.9], "layer": "PWR_L3_BK_2.5"},
+            {"p1": [x_w, u_y - 5.0], "p2": [x_w, m_y + 12.0], "layer": "PWR_L3_GY_2.5"},
+            {"p1": [x_w, m_y + 12.0], "p2": [x_v + 6.4, m_y + 3.9], "layer": "PWR_L3_GY_2.5"},
             {"p1": [x_pe, u_y - 12.0], "p2": [x_pe, m_y - 14.0], "layer": "PWR_PE_GNYE_2.5"},
             {"p1": [x_pe, m_y - 14.0], "p2": [x_v, m_y - 14.0], "layer": "PWR_PE_GNYE_2.5"},
             {"p1": [x_v, m_y - 14.0], "p2": [x_v, m_y - 7.5], "layer": "PWR_PE_GNYE_2.5"},
@@ -1411,7 +1462,7 @@ def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
             _build_symbol_lisp(
                 "VCB11Q13",
                 [x_l1, 226.0],
-                {"TAG1": q_tag, "MFG": "SIEMENS", "CAT": str(args.get("mpcb_cat", "3RV2021-4AA10")), "LOC": "+MAIN_PNL", "INST": inst, "DESC1": f"MPCB {u_tag}"},
+                {"TAG1": q_tag, "MFG": "SIEMENS", "CAT": str(args.get("mpcb_cat", "3RV2021-1JA10")), "LOC": "+MAIN_PNL", "INST": inst, "DESC1": f"MPCB {u_tag}"},
                 poles=3,
                 pole_spacing=15.0,
             ),
@@ -1435,7 +1486,7 @@ def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
         g_tag = str(args.get("psu_tag", "-G1"))
         inst = str(args.get("inst", "=MAIN"))
         phase_bus_y = {"L1": y_l1, "L2": y_l2, "L3": y_l3}.get(str(args.get("phase", "L1")).upper(), y_l1)
-        phase_lyr = {"L1": "PWR_L1_BK_2.5", "L2": "PWR_L2_BK_2.5", "L3": "PWR_L3_BK_2.5"}.get(str(args.get("phase", "L1")).upper(), "PWR_L1_BK_2.5")
+        phase_lyr = {"L1": "PWR_L1_BN_2.5", "L2": "PWR_L2_BK_2.5", "L3": "PWR_L3_GY_2.5"}.get(str(args.get("phase", "L1")).upper(), "PWR_L1_BN_2.5")
         sig_24v = str(args.get("sig_24v", "BUS_24VDC_PELV"))
         sig_0v = str(args.get("sig_0v", "BUS_0VDC_PELV"))
         wno_24v = str(args.get("wno_24v", "+24VDC"))
@@ -1482,6 +1533,13 @@ def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
             ),
         ])
     elif ctype == "STAR_DELTA_3P":
+        _check_overload_range(str(args.get("mpcb_cat", "3RV2021-4DA10")), str(args.get("motor_cat", "1LE1001-1CB23")))
+        # VMO13 has only U1/V1/W1 + PE: winding ends U2/V2/W2 would be left unconnected (motor never runs in Delta).
+        raise ValueError(
+            "STAR_DELTA_3P is disabled (Fail-Closed): it needs a 6-terminal motor block (U1 V1 W1 U2 V2 W2 + PE, "
+            "catalog WDBLKNAM 'VMO1_YD6') built with AESYMBUILDER into the project Libs_Custom folder. "
+            "VMO13 has no U2/V2/W2 pins, so the Delta/Star contactors cannot be wired to the motor."
+        )
         # Complete IEC 3-pole Star-Delta motor feeder:
         # 3P MPCB (-Q*) + 3P Main Contactor contacts (-K*M) + 3P Delta Contactor contacts (-K*D) + 3P Star Contactor contacts (-K*S) + Motor + PE!
         q_tag = str(args.get("mpcb_tag", "-Q1"))
@@ -1499,36 +1557,36 @@ def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
 
         wires.extend([
             # Main 3-phase vertical drops through MPCB (-Q*) and Main Contactor (-K*M) to VMO13 pins (-6.4,+3.9), (0,+7.5), (+6.4,+3.9)
-            {"p1": [x1, y_l1], "p2": [x1, m_y + 12.0], "layer": "PWR_L1_BK_2.5"},
-            {"p1": [x1, m_y + 12.0], "p2": [x2 - 6.4, m_y + 3.9], "layer": "PWR_L1_BK_2.5"},
+            {"p1": [x1, y_l1], "p2": [x1, m_y + 12.0], "layer": "PWR_L1_BN_2.5"},
+            {"p1": [x1, m_y + 12.0], "p2": [x2 - 6.4, m_y + 3.9], "layer": "PWR_L1_BN_2.5"},
             {"p1": [x2, y_l2], "p2": [x2, m_y + 7.5], "layer": "PWR_L2_BK_2.5"},
-            {"p1": [x3, y_l3], "p2": [x3, m_y + 12.0], "layer": "PWR_L3_BK_2.5"},
-            {"p1": [x3, m_y + 12.0], "p2": [x2 + 6.4, m_y + 3.9], "layer": "PWR_L3_BK_2.5"},
+            {"p1": [x3, y_l3], "p2": [x3, m_y + 12.0], "layer": "PWR_L3_GY_2.5"},
+            {"p1": [x3, m_y + 12.0], "p2": [x2 + 6.4, m_y + 3.9], "layer": "PWR_L3_GY_2.5"},
             # Isolated PE drop to motor bottom PE pin X8TERM04 @ (x2, m_y - 7.5)
             {"p1": [x_pe, y_pe], "p2": [x_pe, m_y - 14.0], "layer": "PWR_PE_GNYE_2.5"},
             {"p1": [x_pe, m_y - 14.0], "p2": [x2, m_y - 14.0], "layer": "PWR_PE_GNYE_2.5"},
             {"p1": [x2, m_y - 14.0], "p2": [x2, m_y - 7.5], "layer": "PWR_PE_GNYE_2.5"},
             # Delta branch taps below MPCB (Y=202, 198, 194) -> 3P Delta Contactor VCR21 @ y_kd=176 -> Winding 2 bus (Y=146, 141, 136)
-            {"p1": [x1, 202.0], "p2": [kd_x, 202.0], "layer": "PWR_L1_BK_2.5"},
+            {"p1": [x1, 202.0], "p2": [kd_x, 202.0], "layer": "PWR_L1_BN_2.5"},
             {"p1": [x2, 198.0], "p2": [kd_x + 10.0, 198.0], "layer": "PWR_L2_BK_2.5"},
-            {"p1": [x3, 194.0], "p2": [kd_x + 20.0, 194.0], "layer": "PWR_L3_BK_2.5"},
-            {"p1": [kd_x, 202.0], "p2": [kd_x, 146.0], "layer": "PWR_L1_BK_2.5"},
+            {"p1": [x3, 194.0], "p2": [kd_x + 20.0, 194.0], "layer": "PWR_L3_GY_2.5"},
+            {"p1": [kd_x, 202.0], "p2": [kd_x, 146.0], "layer": "PWR_L1_BN_2.5"},
             {"p1": [kd_x + 10.0, 198.0], "p2": [kd_x + 10.0, 141.0], "layer": "PWR_L2_BK_2.5"},
-            {"p1": [kd_x + 20.0, 194.0], "p2": [kd_x + 20.0, 136.0], "layer": "PWR_L3_BK_2.5"},
+            {"p1": [kd_x + 20.0, 194.0], "p2": [kd_x + 20.0, 136.0], "layer": "PWR_L3_GY_2.5"},
             # Winding 2 horizontal links from Delta bottom to Star bottom (isolated from live phases until K_Delta or K_Star closes!)
-            {"p1": [kd_x, 146.0], "p2": [ks_x, 146.0], "layer": "PWR_L1_BK_2.5"},
+            {"p1": [kd_x, 146.0], "p2": [ks_x, 146.0], "layer": "PWR_L1_BN_2.5"},
             {"p1": [kd_x + 10.0, 141.0], "p2": [ks_x + 10.0, 141.0], "layer": "PWR_L2_BK_2.5"},
-            {"p1": [kd_x + 20.0, 136.0], "p2": [ks_x + 20.0, 136.0], "layer": "PWR_L3_BK_2.5"},
+            {"p1": [kd_x + 20.0, 136.0], "p2": [ks_x + 20.0, 136.0], "layer": "PWR_L3_GY_2.5"},
             # 3P Star Contactor VCR21 @ y_ks=176 (X2TERM01..03 @ Y≈181..183.5, X8TERM02..06 @ Y≈168.5..171):
             # Split top Star-point segments cleanly ABOVE VCR21 (Y=186..196) and bottom Winding-2 drops BELOW VCR21 (Y=166..146/141/136)
             # so even before symbol wire-trimming, the Star shorting bridge at Y=196 NEVER shorts L1-L2-L3 on the Delta/Supply side!
-            {"p1": [ks_x, 196.0], "p2": [ks_x, 181.0], "layer": "SIG_PLC_BU_0.5"},
-            {"p1": [ks_x + 10.0, 196.0], "p2": [ks_x + 10.0, 181.0], "layer": "SIG_PLC_BU_0.5"},
-            {"p1": [ks_x + 20.0, 196.0], "p2": [ks_x + 20.0, 181.0], "layer": "SIG_PLC_BU_0.5"},
-            {"p1": [ks_x, 196.0], "p2": [ks_x + 20.0, 196.0], "layer": "SIG_PLC_BU_0.5"},
-            {"p1": [ks_x, 171.0], "p2": [ks_x, 146.0], "layer": "PWR_L1_BK_2.5"},
+            {"p1": [ks_x, 196.0], "p2": [ks_x, 181.0], "layer": "PWR_STAR_BK_2.5"},
+            {"p1": [ks_x + 10.0, 196.0], "p2": [ks_x + 10.0, 181.0], "layer": "PWR_STAR_BK_2.5"},
+            {"p1": [ks_x + 20.0, 196.0], "p2": [ks_x + 20.0, 181.0], "layer": "PWR_STAR_BK_2.5"},
+            {"p1": [ks_x, 196.0], "p2": [ks_x + 20.0, 196.0], "layer": "PWR_STAR_BK_2.5"},
+            {"p1": [ks_x, 171.0], "p2": [ks_x, 146.0], "layer": "PWR_L1_BN_2.5"},
             {"p1": [ks_x + 10.0, 171.0], "p2": [ks_x + 10.0, 141.0], "layer": "PWR_L2_BK_2.5"},
-            {"p1": [ks_x + 20.0, 171.0], "p2": [ks_x + 20.0, 136.0], "layer": "PWR_L3_BK_2.5"},
+            {"p1": [ks_x + 20.0, 171.0], "p2": [ks_x + 20.0, 136.0], "layer": "PWR_L3_GY_2.5"},
         ])
         dots.extend([[x1, y_l1], [x2, y_l2], [x3, y_l3], [x_pe, y_pe], [x1, 202.0], [x2, 198.0], [x3, 194.0], [ks_x + 10.0, 196.0]])
         sym_lisps.extend([
@@ -1589,18 +1647,18 @@ def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def tool_acade_electrical_audit(args: dict[str, Any]) -> dict[str, Any]:
-    """Run Fail-Closed Database + DWG Gatekeeper v3.2 audit on Project Scratch .mdb and optional project_dir."""
+    """Run Fail-Closed Database + DWG Gatekeeper v3.3 audit on Project Scratch .mdb and project_dir (both required)."""
     mdb_path = Path(args["mdb_path"]).resolve()
-    cmd = [sys.executable, str(AUDIT_SCRIPT), "--mdb", str(mdb_path)]
-    if args.get("project_dir"):
-        cmd.extend(["--project-dir", str(Path(args["project_dir"]).resolve())])
+    if not args.get("project_dir"):
+        raise ValueError("FAIL-CLOSED: project_dir is required (Gatekeeper v3.3 never passes without inspecting every DWG).")
+    cmd = [sys.executable, str(AUDIT_SCRIPT), "--mdb", str(mdb_path), "--project-dir", str(Path(args["project_dir"]).resolve())]
     proc = subprocess.run(
         cmd,
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=90,
+        timeout=1800,
     )
     if proc.returncode not in (0, 2):
         raise RuntimeError((proc.stderr or proc.stdout or "Audit script failed").strip())
@@ -1740,7 +1798,7 @@ TOOLS = [
     },
     {
         "name": "acade_insert_verified_circuit",
-        "description": "Insert a pre-engineered, DRC-clean industrial circuit macro: BUS_3PH_N_PE, DOL_3P, VFD_3P, PSU_24VDC_PELV, STAR_DELTA_3P, or SAFETY_3SK1_2CH.",
+        "description": "Insert a pre-engineered, DRC-clean industrial circuit macro (DOL_3P checks MPCB setting range vs motor In; STAR_DELTA_3P is disabled until a 6-terminal motor block exists): BUS_3PH_N_PE, DOL_3P, VFD_3P, PSU_24VDC_PELV, STAR_DELTA_3P, or SAFETY_3SK1_2CH.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1850,15 +1908,14 @@ TOOLS = [
     },
     {
         "name": "acade_electrical_audit",
-        "description": "Gatekeeper v3.2 audit on ACADE Project Scratch .mdb and .dwg sheets (Netlist DRC, PINLIST quota & dup pins, cross-sheet SIGCODE domain DRC, duplicate terminals, Title Block, Panel Layout).",
+        "description": "Fail-closed Gatekeeper v3.3 audit on ACADE Project Scratch .mdb and every .dwg sheet listed in the .wdp (Netlist DRC, motor PE pins, PINLIST quota & dup pins, cross-sheet SIGCODE domain DRC, duplicate terminals, Title Block, Panel Layout). Fails if any sheet cannot be inspected.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "mdb_path": {"type": "string"},
-                "project_dir": {"type": "string", "description": "Optional path to project folder or 01_Drawings folder for deep DWG geometry & Title Block audit."},
-                "run_dwg_audit": {"type": "boolean", "default": False},
+                "project_dir": {"type": "string", "description": "Project folder containing the .wdp (or its 01_Drawings folder). Required."},
             },
-            "required": ["mdb_path"],
+            "required": ["mdb_path", "project_dir"],
         },
     },
 ]

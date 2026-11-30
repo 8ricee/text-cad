@@ -111,6 +111,8 @@ $$\Delta U\% = \frac{b \cdot I_b \cdot L \cdot (R \cos\varphi + X \sin\varphi)}{
 
 *(Ghi chú: Với mạch **Sao – Tam giác**, Rơ-le nhiệt đặt trong nhánh dây pha nên chỉnh định ở mức $I_{\text{OLR}} \approx 0.58 \times I_n$; dòng qua $K_{\text{Main}}$ và $K_{\Delta}$ là $0.58 \times I_n$, dòng qua $K_Y$ là $0.33 \times I_n$).*
 
+> ⛔ **Quy tắc chọn MPCB (`3RV2`, `GV2`, `MS116`…) thay cho cặp `CB + OLR`:** Cột "CB" ở bảng trên là **bảo vệ ngắn mạch**, **không** phải dải chỉnh của MPCB. Khi dùng MPCB, chọn theo **cột OLR**: dải chỉnh nhiệt phải **chứa** dòng định mức động cơ, $I_{r,\min} \le I_n \le I_{r,\max}$ (VD: `4.0 kW / 8.2 A` → `3RV2021-1JA10` dải `7–10 A`; **cấm** `3RV2021-4AA10` `11–16 A` vì mức chỉnh thấp nhất đã bằng 134 % $I_n$ → động cơ không được bảo vệ quá tải). Nếu MPCB đặt **trước** điểm tách Sao/Tam giác thì dải chỉnh theo $I_n$; nếu OLR đặt **trong** nhánh Tam giác thì theo $0.58 \times I_n$. Cột `IR_RANGE_A` trong `catalog_master_seed.csv` là dữ liệu mà `acade_insert_verified_circuit` dùng để chặn sai lệch này (Fail-Closed).
+
 ### Quy tắc chọn Biến tần (VFD) & MCCB đầu vào
 1. **Chọn Biến tần theo dòng định mức ($I_{n\_\text{VFD}} \ge I_{n\_\text{motor}}$):** Không chỉ chọn theo `kW`, bắt buộc kiểm tra dòng định mức đầu ra của VFD lớn hơn hoặc bằng dòng định mức động cơ và phân biệt đúng chế độ tải:
    - **Heavy Duty (`HD`):** Quá tải `150% / 60s` — dùng cho tải mô-men không đổi (băng tải, máy nén, cẩu trục, máy nghiền).
