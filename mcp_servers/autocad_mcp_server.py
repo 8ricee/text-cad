@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from pipe_client import launch_on_desktop, pipe_available, pipe_call
+import acade_layout
 
 SERVER_INFO = {"name": "autocad-direct", "version": "3.0.0"}
 PROTOCOL_VERSION = "2024-11-05"
@@ -1357,10 +1358,47 @@ def _check_overload_range(mpcb_cat: str, motor_cat: str) -> None:
         )
 
 
+def _read_sheet_state() -> acade_layout.SheetState:
+    """Dump the active drawing's Model Space boxes/tags via AutoLISP and parse them (see acade_layout)."""
+    out = Path(tempfile.gettempdir()) / "acade_sheet_state.txt"
+    out.unlink(missing_ok=True)
+    _eval_in_acad_lisp(acade_layout.sheet_dump_lisp(str(out)), timeout_sec=30.0)
+    if not out.exists():
+        raise RuntimeError("acade_sheet_state: AutoLISP dump produced no output (is a drawing open?).")
+    text = out.read_text(encoding="utf-8", errors="replace")
+    out.unlink(missing_ok=True)
+    return acade_layout.parse_sheet_dump(text)
+
+
+def tool_acade_sheet_state(args: dict[str, Any]) -> dict[str, Any]:
+    """Compact state of the active sheet: busbar Ys, parent/child tags, occupied and free X columns, optional slot suggestion."""
+    if args.get("path"):
+        tool_autocad_open_or_new({"path": args["path"]})
+    state = _read_sheet_state()
+    res = state.summary()
+    ctype = str(args.get("circuit_type") or "").strip().upper()
+    if ctype:
+        try:
+            res["suggested_origin_x"] = acade_layout.allocate_origin_x(state, ctype)
+        except ValueError as exc:
+            res["suggested_origin_x"] = None
+            res["suggestion_error"] = str(exc)
+    return res
+
+
 def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
     """Insert a verified, DRC-clean industrial circuit macro (BUS_3PH_N_PE, DOL_3P, VFD_3P, PSU_24VDC_PELV) with 100% multi-pole & PELV compliance."""
     ctype = str(args["circuit_type"]).strip().upper()
-    x0 = float(args.get("origin_x", 90.0))
+    layout_note: dict[str, Any] = {}
+    if ctype in acade_layout.MACRO_EXTENTS and not args.get("skip_layout_check"):
+        state = _read_sheet_state()
+        if args.get("origin_x") in (None, "", "auto"):
+            args = {**args, "origin_x": acade_layout.allocate_origin_x(state, ctype)}
+            layout_note = {"origin_x": args["origin_x"], "auto_placed": True}
+        else:
+            acade_layout.check_explicit_origin(state, ctype, float(args["origin_x"]))
+            layout_note = {"origin_x": float(args["origin_x"]), "auto_placed": False}
+    x0 = float(args.get("origin_x") if args.get("origin_x") not in (None, "", "auto") else 90.0)
     bus_ys = args.get("bus_ys") or [272.0, 265.0, 258.0, 251.0, 244.0]  # L1, L2, L3, N, PE
     y_l1, y_l2, y_l3, y_n, y_pe = [float(v) for v in bus_ys]
     auto_save = bool(args.get("auto_save", True))
@@ -1649,7 +1687,7 @@ def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
     # Draw smart wires + dots + arrows FIRST, then insert & auto-trim multi-pole symbols SECOND!
     wire_res = tool_acade_draw_smart_wires_and_arrows({"wires": wires, "dots": dots, "arrows": arrows, "auto_save": False})
     sym_res = _run_acade_lisp_checked(" ".join(sym_lisps), ["c:wd_insym2", "c:wd_modattrval"], auto_save=auto_save, timeout_sec=45.0)
-    return {"circuit_type": ctype, "wires_drawn": len(wires), "symbols_groups": len(sym_lisps), "wire_res": wire_res, "sym_res": sym_res}
+    return {"circuit_type": ctype, **layout_note, "wires_drawn": len(wires), "symbols_groups": len(sym_lisps), "wire_res": wire_res, "sym_res": sym_res}
 
 
 def tool_acade_electrical_audit(args: dict[str, Any]) -> dict[str, Any]:
@@ -1809,7 +1847,8 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "circuit_type": {"type": "string", "enum": ["BUS_3PH_N_PE", "DOL_3P", "VFD_3P", "PSU_24VDC_PELV", "STAR_DELTA_3P", "SAFETY_3SK1_2CH"]},
-                "origin_x": {"type": "number", "default": 90.0},
+                "origin_x": {"type": ["number", "string"], "description": "Omit or 'auto' to auto-place in the first free column (reads the active sheet). An explicit value is checked for overlap (Fail-Closed)."},
+                "skip_layout_check": {"type": "boolean", "default": False, "description": "Skip sheet read/overlap check (only for an empty, freshly opened sheet)."},
                 "bus_ys": {"type": "array", "items": {"type": "number"}, "description": "[y_L1, y_L2, y_L3, y_N, y_PE]"},
                 "mpcb_tag": {"type": "string"},
                 "mcb_tag": {"type": "string"},
@@ -1915,6 +1954,17 @@ TOOLS = [
         },
     },
     {
+        "name": "acade_sheet_state",
+        "description": "Read the ACTIVE sheet compactly before drawing: busbar Ys, parent/child tags (and children whose parent is not on this sheet), occupied and free X columns. Pass circuit_type to get suggested_origin_x. Use this instead of remembering coordinates.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Optional .dwg to open first."},
+                "circuit_type": {"type": "string", "enum": sorted(acade_layout.MACRO_EXTENTS)},
+            },
+        },
+    },
+    {
         "name": "acade_electrical_audit",
         "description": "Fail-closed Gatekeeper v3.3 audit on ACADE Project Scratch .mdb and every .dwg sheet listed in the .wdp (Netlist DRC, motor PE pins, PINLIST quota & dup pins, cross-sheet SIGCODE domain DRC, duplicate terminals, Title Block, Panel Layout). Fails if any sheet cannot be inspected.",
         "inputSchema": {
@@ -1944,6 +1994,7 @@ HANDLERS = {
     "acade_run_reports_and_retag": tool_acade_run_reports_and_retag,
     "acade_place_db_reports_on_drawing": tool_acade_place_db_reports_on_drawing,
     "acade_insert_cable_and_jumper": tool_acade_insert_cable_and_jumper,
+    "acade_sheet_state": tool_acade_sheet_state,
     "acade_electrical_audit": tool_acade_electrical_audit,
 }
 
