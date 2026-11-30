@@ -177,6 +177,7 @@ class FailClosedTests(unittest.TestCase):
 class ProjectInitTests(unittest.TestCase):
     def test_sheets_are_closed_from_another_drawing(self):
         active, closed = [None], []
+        names = [f"{n}_DEMO-EL-SCH-Sheet.dwg" for n in ("01", "04", "06B")]
 
         def fake_open(args):
             active[0] = Path(args["path"]).name
@@ -185,7 +186,7 @@ class ProjectInitTests(unittest.TestCase):
         def fake_eval(expr, **kw):
             self.assertEqual(paren_depth(expr), 0)
             if "vla-Close" in expr:
-                target = next(n for n in ("01.dwg", "02.dwg", "03.dwg") if n in expr)
+                target = next(n for n in names if n in expr)
                 self.assertNotEqual(target, active[0])
                 closed.append(target)
             return "OK"
@@ -194,11 +195,12 @@ class ProjectInitTests(unittest.TestCase):
                 mock.patch.object(M, "_ensure_acad_pipe", lambda **kw: None), \
                 mock.patch.object(M, "tool_autocad_open_or_new", fake_open), \
                 mock.patch.object(M, "_eval_in_acad_lisp", fake_eval):
-            M.tool_acade_project_init({
-                "project_dir": tmp, "project_name": "Demo",
-                "sheets": [{"file": "01.dwg"}, {"file": "02.dwg"}, {"file": "03.dwg"}]})
-        self.assertEqual(closed, ["02.dwg", "03.dwg"])
-        self.assertEqual(active[0], "01.dwg")
+            res = M.tool_acade_project_init({
+                "project_dir": tmp, "project_name": "Demo", "project_code": "DEMO",
+                "sheets": [{"file": n} for n in names]})
+        self.assertEqual(closed, names[1:])
+        self.assertEqual(active[0], names[0])
+        self.assertEqual(list(res["sheets"].values()), ["01", "04", "06B"])
 
 
 class ActiveProjectTests(unittest.TestCase):

@@ -56,7 +56,7 @@ Khi hãng **chỉ cung cấp file 3D (`.stp`, `.step`, `.iges`, `.sat`)** hoặc
      - **Obscured lines (Nét khuất):** **Bỏ tích `Show`** để không xuất nét khuất bên trong linh kiện — giúp block 2D nhẹ, sạch và rõ nét khi in.
    - Nhấn **`Create`** và đặt block 2D vừa sinh ra cạnh mô hình 3D.
 4. **Xóa khối 3D Solid gốc & Dọn nét trùng:**
-   - **BẮT BUỘC xóa ngay khối `3D Solid` gốc** sau khi `FLATSHOT` xong (tuyệt đối không để `3D Solid` tồn tại trong `07_panel_layout.dwg` vì sẽ làm dung lượng file tăng hàng chục MB và gây giật lag Project Manager).
+   - **BẮT BUỘC xóa ngay khối `3D Solid` gốc** sau khi `FLATSHOT` xong (tuyệt đối không để `3D Solid` tồn tại trong `07_[ProjectCode]-EL-LAY-PanelLayout.dwg` vì sẽ làm dung lượng file tăng hàng chục MB và gây giật lag Project Manager).
    - Chọn block 2D vừa tạo → **`EXPLODE`** → chạy **`OVERKILL`** để xóa các đường trùng đè lên nhau sinh ra từ mặt cong 3D → kiểm tra lại kích thước `W × H` khớp `1:1 mm` với Datasheet.
    - Đưa nét bên trong block về Layer `0` (sau đó đặt `BlockReference` lên Layer `PNL_FOOTPRINT`) và đặt **`Base Point`** chuẩn.
 
@@ -66,7 +66,7 @@ Khi hãng **chỉ cung cấp file 3D (`.stp`, `.step`, `.iges`, `.sat`)** hoặc
 
 Block 2D sau Luồng A hoặc Luồng B vẫn chưa có dữ liệu thông minh của ACADE. Cần gắn Attributes tùy theo mục đích sử dụng:
 
-### A. Biến thành Smart Panel Footprint (cho `07_panel_layout.dwg`)
+### A. Biến thành Smart Panel Footprint (cho `07_[ProjectCode]-EL-LAY-PanelLayout.dwg`)
 1. Mở **Symbol Builder (`AESYMBUILDER`)**:
    - Chọn hình học đã làm sạch ở Bước 2/3, chọn `Select Objects` và `Pick Point` (Base Point).
    - Trong mục **Attribute Template**, chọn **`Panel Footprint`** (hoặc `Panel Terminal` nếu là cầu đấu).

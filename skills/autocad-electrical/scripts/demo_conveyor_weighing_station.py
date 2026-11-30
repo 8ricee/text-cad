@@ -817,21 +817,21 @@ def build_native_acade_project_manifest(project_dir: Path, project_name: str = "
                 plc_slots.add((_pr.get("RACK", "0").strip(), _pr.get("SLOT", "2").strip()))
     n_plc_pages = max(1, (len(plc_slots) + 1) // 2)
     sheets = [
-        {"file": "01_cover_and_index.dwg", "desc": "COVER AND DRAWING INDEX"},
-        {"file": "04_power_distribution.dwg", "desc": "POWER DISTRIBUTION SCHEMATIC"},
-        {"file": "05_control_schematic.dwg", "desc": "CONTROL & LOAD CELL SCHEMATIC"},
-        {"file": "06_plc_io_wiring.dwg", "desc": "PLC I/O WIRING (PAGE 1)"},
+        {"file": "01_DEMO-EL-SCH-CoverAndIndex.dwg", "desc": "COVER AND DRAWING INDEX"},
+        {"file": "04_DEMO-EL-SCH-PowerDistribution.dwg", "desc": "POWER DISTRIBUTION SCHEMATIC"},
+        {"file": "05_DEMO-EL-SCH-ControlSchematic.dwg", "desc": "CONTROL & LOAD CELL SCHEMATIC"},
+        {"file": "06_DEMO-EL-SCH-PlcIoWiring.dwg", "desc": "PLC I/O WIRING (PAGE 1)"},
     ]
     for p_idx in range(1, n_plc_pages):
-        sheets.append({"file": f"06{chr(ord('a') + p_idx)}_plc_io_wiring.dwg", "desc": f"PLC I/O WIRING (PAGE {p_idx + 1})"})
+        sheets.append({"file": f"06{chr(ord('A') + p_idx)}_DEMO-EL-SCH-PlcIoWiring.dwg", "desc": f"PLC I/O WIRING (PAGE {p_idx + 1})"})
     sheets.extend([
-        {"file": "07_panel_layout.dwg", "desc": "PANEL LAYOUT", "sub": "PANEL"},
-        {"file": "09_terminal_and_cable_list.dwg", "desc": "TERMINAL & CABLE LIST"},
+        {"file": "07_DEMO-EL-LAY-PanelLayout.dwg", "desc": "PANEL LAYOUT", "sub": "PANEL"},
+        {"file": "09_DEMO-EL-WIR-TerminalAndCableList.dwg", "desc": "TERMINAL & CABLE LIST"},
     ])
     return {
         "project_init": {
             "project_dir": str(project_dir),
-            "project_name": project_name,
+            "project_name": project_name, "project_code": "DEMO",
             "sheets": sheets,
             "descriptions": {
                 "LINE1": "TRAM CAN & DIEU KHIEN BANG TAI (MCC-WEIGH-01)",
@@ -896,21 +896,21 @@ def execute_native_manifest(manifest: dict, mdb_path: Path | None = None) -> dic
     proj_dir = Path(manifest["project_init"]["project_dir"])
     init_res = mcp.tool_acade_project_init(manifest["project_init"])
 
-    # Sheet 04: Open 04_power_distribution.dwg -> Build verified 3-phase DOL, VFD, and Grounded PELV 24VDC circuits
+    # Sheet 04: Open 04_DEMO-EL-SCH-PowerDistribution.dwg -> Build verified 3-phase DOL, VFD, and Grounded PELV 24VDC circuits
     if manifest.get("verified_circuits_sheet_04"):
-        mcp.tool_autocad_open_or_new({"path": str(proj_dir / "04_power_distribution.dwg")})
+        mcp.tool_autocad_open_or_new({"path": str(proj_dir / "04_DEMO-EL-SCH-PowerDistribution.dwg")})
         for cir in manifest["verified_circuits_sheet_04"]:
             mcp.tool_acade_insert_verified_circuit(cir)
 
-    # Sheet 05: Open 05_control_schematic.dwg -> Draw smart wires FIRST -> Insert symbols ON wires SECOND (auto-break)
-    mcp.tool_autocad_open_or_new({"path": str(proj_dir / "05_control_schematic.dwg")})
+    # Sheet 05: Open 05_DEMO-EL-SCH-ControlSchematic.dwg -> Draw smart wires FIRST -> Insert symbols ON wires SECOND (auto-break)
+    mcp.tool_autocad_open_or_new({"path": str(proj_dir / "05_DEMO-EL-SCH-ControlSchematic.dwg")})
     wire_res = mcp.tool_acade_draw_smart_wires_and_arrows(manifest["wires_and_arrows_sheet_05"])
     sym_res = [mcp.tool_acade_insert_schematic_symbol(sym) for sym in manifest["schematic_symbols_sheet_05"]]
 
     # Sheet 06 (+ 06b.. if >2 PLC modules): Build all PLCIO pages without dropping any module!
     plc_sheets = [
         s["file"]
-        for s in (manifest["project_init"].get("sheets") or [{"file": "06_plc_io_wiring.dwg"}])
+        for s in (manifest["project_init"].get("sheets") or [{"file": "06_DEMO-EL-SCH-PlcIoWiring.dwg"}])
         if s["file"].startswith("06")
     ]
     plc_res = []
@@ -923,19 +923,19 @@ def execute_native_manifest(manifest: dict, mdb_path: Path | None = None) -> dic
     # Pass 1: Rebuild Scratch DB (.mdb) BEFORE Panel Footprint Sync so [COMP] has all Sheet 05 & 06 components
     mcp._run_acade_lisp_checked('(command "_AEREBUILDDB")', ["c:wd_insym2"], auto_save=True)
 
-    # Sheet 07: Open 07_panel_layout.dwg -> Sync Panel Footprints (now [COMP] is populated!)
+    # Sheet 07: Open 07_DEMO-EL-LAY-PanelLayout.dwg -> Sync Panel Footprints (now [COMP] is populated!)
     panel_res = None
     if mdb_path and mdb_path.exists():
-        mcp.tool_autocad_open_or_new({"path": str(proj_dir / "07_panel_layout.dwg")})
+        mcp.tool_autocad_open_or_new({"path": str(proj_dir / "07_DEMO-EL-LAY-PanelLayout.dwg")})
         panel_res = mcp.tool_acade_sync_panel_footprints({"mdb_path": str(mdb_path), "run_aefootprint": True})
 
     ordered_sheet_names = [s["file"] for s in (manifest["project_init"].get("sheets") or [])] or [
-        "01_cover_and_index.dwg",
-        "04_power_distribution.dwg",
-        "05_control_schematic.dwg",
-        "06_plc_io_wiring.dwg",
-        "07_panel_layout.dwg",
-        "09_terminal_and_cable_list.dwg",
+        "01_DEMO-EL-SCH-CoverAndIndex.dwg",
+        "04_DEMO-EL-SCH-PowerDistribution.dwg",
+        "05_DEMO-EL-SCH-ControlSchematic.dwg",
+        "06_DEMO-EL-SCH-PlcIoWiring.dwg",
+        "07_DEMO-EL-LAY-PanelLayout.dwg",
+        "09_DEMO-EL-WIR-TerminalAndCableList.dwg",
     ]
     sheet_paths = [str(proj_dir / s) for s in ordered_sheet_names if (proj_dir / s).exists()]
     # Pass 2: Equipotential wire numbering (%S%N) + _AEREBUILDDB (populates PNLCOMP, WFRM2ALL, PLCIO, TERMS) + Title Block Update
@@ -943,9 +943,9 @@ def execute_native_manifest(manifest: dict, mdb_path: Path | None = None) -> dic
     report_res = None
     audit_res = None
     if mdb_path and mdb_path.exists():
-        mcp.tool_autocad_open_or_new({"path": str(proj_dir / "07_panel_layout.dwg")})
+        mcp.tool_autocad_open_or_new({"path": str(proj_dir / "07_DEMO-EL-LAY-PanelLayout.dwg")})
         bom_tbl = mcp.tool_acade_place_db_reports_on_drawing({"mdb_path": str(mdb_path), "report_type": "BOM", "insert": [232.0, 280.0, 0.0]})
-        mcp.tool_autocad_open_or_new({"path": str(proj_dir / "09_terminal_and_cable_list.dwg")})
+        mcp.tool_autocad_open_or_new({"path": str(proj_dir / "09_DEMO-EL-WIR-TerminalAndCableList.dwg")})
         wire_tbl = mcp.tool_acade_place_db_reports_on_drawing({"mdb_path": str(mdb_path), "report_type": "WIRE_FROM_TO", "insert": [25.0, 275.0, 0.0]})
         term_tbl = mcp.tool_acade_place_db_reports_on_drawing({"mdb_path": str(mdb_path), "report_type": "TERMINAL_PLAN", "insert": [230.0, 275.0, 0.0]})
         report_res = {"bom": bom_tbl, "wire_from_to": wire_tbl, "terminal_plan": term_tbl}

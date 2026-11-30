@@ -17,6 +17,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -32,7 +33,10 @@ PROTOCOL_VERSION = "2024-11-05"
 PIPE_NAME = "agy-autocad-direct"
 
 # <config>/mcp_servers/autocad_mcp_server.py -> <config>/skills/autocad-electrical (override with ACADE_SKILL_ROOT)
-SKILL_ROOT = Path(os.environ.get("ACADE_SKILL_ROOT") or (Path(__file__).resolve().parent.parent / "skills" / "autocad-electrical"))
+SKILL_ROOT = acade_layout.SKILL_ROOT
+acade_standard = acade_layout.acade_standard
+STANDARD = acade_layout.STANDARD
+WIRE_LAYER_FILTER = ",".join(STANDARD["layers"]["wire_patterns"])
 TEMPLATE_DWT = SKILL_ROOT / "templates" / "TEMPLATE_IEC_A3.dwt"
 TEMPLATE_PANEL_DWT = SKILL_ROOT / "templates" / "TEMPLATE_PANEL_LAYOUT_A3.dwt"
 TEMPLATE_WDP = SKILL_ROOT / "templates" / "TEMPLATE_PROJECT.wdp"
@@ -96,13 +100,13 @@ def _titleblock_warnings(descs: dict[str, str]) -> list[str]:
 def _build_titleblock_attr_map(
     descs: dict[str, str],
     dwg_path: Path,
-    sheet_idx_1based: int,
+    sheet_no: str,
     sheet_total: int,
     sub: str = "SCH",
 ) -> dict[str, str]:
     import datetime as _dt
 
-    sh_str = f"{sheet_idx_1based:02d}"
+    sh_str = sheet_no
     tot_str = f"{max(1, sheet_total):02d}"
     now = _dt.datetime.now()
     project = {field: _titleblock_value(descs, idx) for idx, field in enumerate(TITLEBLOCK_FIELDS, start=1)}
@@ -451,6 +455,26 @@ def _same_path(a: Path | str, b: Path | str) -> bool:
     return os.path.normcase(os.path.abspath(str(a))) == os.path.normcase(os.path.abspath(str(b)))
 
 
+def _sheet_numbers(std: dict[str, Any], cfg: dict[str, Any] | None, names: list[str]) -> tuple[dict[str, str], list[str]]:
+    """Sheet number per file name, plus warnings.
+
+    Projects with acade_project.json use the file prefix and must follow the standard. Legacy projects keep their
+    numbering by position (changing it would change their wire numbers); differences are only reported.
+    """
+    errors = acade_standard.sheet_errors(std, names, cfg["project_code"] if cfg else None)
+    if cfg:
+        if errors:
+            raise ValueError("Sheets do not follow the project standard: " + "; ".join(errors))
+        return {n: str(acade_standard.sheet_number(std, n)) for n in names}, []
+    by_position = {n: f"{i:02d}" for i, n in enumerate(names, start=1)}
+    different = [f"{n}: {num}" for n, num in by_position.items() if acade_standard.sheet_number(std, n) not in (None, num)]
+    warnings = [f"Legacy project without {acade_standard.PROJECT_FILE}: sheets keep their numbers by position. "
+                f"{len(errors)} name/number difference(s) from the standard."]
+    if different:
+        warnings.append(f"Numbers that differ from the file prefix: {', '.join(different)}")
+    return by_position, warnings
+
+
 def _active_project_state() -> dict[str, Any]:
     """Active .wdp, active drawing, and whether that drawing is listed in that project."""
     raw = _eval_in_acad_lisp(
@@ -462,13 +486,30 @@ def _active_project_state() -> dict[str, Any]:
     )
     wdp, _, dwg = raw.partition("|")
     wdp, dwg = wdp.strip(), dwg.strip()
-    sheets = _wdp_sheet_paths(Path(wdp)) if wdp and Path(wdp).exists() else []
-    return {
+    wdp_path = Path(wdp) if wdp else None
+    exists = wdp_path is not None and wdp_path.exists()
+    sheets = _wdp_sheet_paths(wdp_path) if exists else []
+    state: dict[str, Any] = {
         "active_wdp": wdp or None,
         "active_drawing": dwg or None,
         "drawing_in_project": bool(dwg) and any(_same_path(dwg, p) for p in sheets),
         "sheet_count": len(sheets),
+        "standard": f"{STANDARD['standard_id']} {STANDARD['version']}",
+        "project_standard": "none",
+        "standard_errors": [],
     }
+    if exists:
+        try:
+            std, cfg = acade_standard.load_project(wdp_path.parent, STANDARD)
+            lines = wdp_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            state["project_standard"] = "configured" if cfg else "legacy"
+            state["standard_errors"] = acade_standard.wdp_errors(std, lines) + acade_standard.sheet_errors(
+                std, [p.name for p in sheets], cfg["project_code"] if cfg else None
+            ) + acade_standard.family_file_errors(std, wdp_path.parent)
+        except acade_standard.StandardError as exc:
+            state["project_standard"] = "invalid"
+            state["standard_errors"] = [str(exc)]
+    return state
 
 
 def tool_acade_active_project(args: dict[str, Any]) -> dict[str, Any]:
@@ -491,19 +532,28 @@ def _require_drawing_in_project() -> None:
             f"Active drawing {st['active_drawing'] or '(unsaved)'} is not in the active project {st['active_wdp'] or '(none)'}. "
             "Switch with acade_active_project(wdp_path=...), or pass allow_outside_project=true only if the user asked for it."
         )
+    # Legacy projects (no acade_project.json) are only reported; a configured project must match its standard.
+    if st.get("project_standard") in ("configured", "invalid") and st.get("standard_errors"):
+        raise RuntimeError("Nothing was drawn, the project does not match its standard: " + "; ".join(st["standard_errors"]))
 
 
 def tool_acade_project_init(args: dict[str, Any]) -> dict[str, Any]:
-    """Initialize a native .wdp project, create schematic/panel .dwg sheets from matching .dwt, stamp WD_M.SHEET & Title Block, and rebuild Scratch DB."""
+    """Create a .wdp project that follows the ACADE standard (.dwg sheets, WD_M.SHEET, title blocks, acade_project.json).
+
+    dry_run lists what would be created. An existing .wdp or acade_project.json with other content is never overwritten.
+    """
     project_dir = Path(args["project_dir"]).resolve()
     project_name = args["project_name"].strip()
+    code = str(args.get("project_code") or "").strip()
+    if not re.fullmatch(r"[A-Z0-9]{2,12}", code):
+        raise ValueError("project_code is required: 2-12 characters A-Z or 0-9 (for example BW500). Ask the user; do not make it up.")
     sheets = args.get("sheets") or [
-        {"file": "01_cover_and_index.dwg", "desc": "COVER AND DRAWING INDEX"},
-        {"file": "04_power_distribution.dwg", "desc": "POWER DISTRIBUTION SCHEMATIC"},
-        {"file": "05_control_schematic.dwg", "desc": "CONTROL & LOAD CELL SCHEMATIC"},
-        {"file": "06_plc_io_wiring.dwg", "desc": "PLC I/O WIRING"},
-        {"file": "07_panel_layout.dwg", "desc": "PANEL LAYOUT", "sub": "PANEL"},
-        {"file": "09_terminal_and_cable_list.dwg", "desc": "TERMINAL & CABLE LIST"},
+        {"file": f"01_{code}-EL-SCH-CoverAndIndex.dwg", "desc": "COVER AND DRAWING INDEX"},
+        {"file": f"04_{code}-EL-SCH-PowerDistribution.dwg", "desc": "POWER DISTRIBUTION SCHEMATIC"},
+        {"file": f"05_{code}-EL-SCH-ControlSchematic.dwg", "desc": "CONTROL SCHEMATIC"},
+        {"file": f"06_{code}-EL-SCH-PlcIoWiring.dwg", "desc": "PLC I/O WIRING"},
+        {"file": f"07_{code}-EL-LAY-PanelLayout.dwg", "desc": "PANEL LAYOUT", "sub": "PANEL"},
+        {"file": f"09_{code}-EL-WIR-TerminalAndCableList.dwg", "desc": "TERMINAL & CABLE LIST"},
     ]
     template_dwt = Path(args.get("template_dwt") or TEMPLATE_DWT).resolve()
     panel_dwt = Path(args.get("panel_template_dwt") or (TEMPLATE_PANEL_DWT if TEMPLATE_PANEL_DWT.exists() else template_dwt)).resolve()
@@ -513,7 +563,13 @@ def tool_acade_project_init(args: dict[str, Any]) -> dict[str, Any]:
     if not template_wdp.exists():
         raise FileNotFoundError(f"Template WDP not found: {template_wdp}")
 
-    project_dir.mkdir(parents=True, exist_ok=True)
+    names = [s["file"] if s["file"].lower().endswith(".dwg") else f"{s['file']}.dwg" for s in sheets]
+    std, existing_cfg = acade_standard.load_project(project_dir, STANDARD)
+    cfg = existing_cfg or acade_standard.project_config(STANDARD, code)
+    if cfg["project_code"] != code:
+        raise ValueError(f"{project_dir} already belongs to project {cfg['project_code']}, not {code}.")
+    numbers, _ = _sheet_numbers(std, cfg, names)
+
     wdp_path = project_dir / f"{project_name}.wdp"
     base_lines = template_wdp.read_text(encoding="utf-8", errors="replace").splitlines()
     header_lines = [ln for ln in base_lines if ln.startswith(("*", "+", "?"))]
@@ -529,8 +585,7 @@ def tool_acade_project_init(args: dict[str, Any]) -> dict[str, Any]:
 
     sheet_specs: list[dict[str, Any]] = []
     total_sheets = len(sheets)
-    for idx0, s in enumerate(sheets):
-        fname = s["file"] if s["file"].lower().endswith(".dwg") else f"{s['file']}.dwg"
+    for fname, s in zip(names, sheets):
         fl = fname.lower()
         is_panel = (
             str(s.get("sub", "")).upper() == "PANEL"
@@ -542,21 +597,55 @@ def tool_acade_project_init(args: dict[str, Any]) -> dict[str, Any]:
         s_desc = s.get("desc", fname)
         header_lines.extend([f"==={s_desc}", f"=====SUB={sub}", fname])
         sp_path = (project_dir / fname).resolve()
-        tb_map = _build_titleblock_attr_map(descriptions, sp_path, idx0 + 1, total_sheets, sub=sub)
+        tb_map = _build_titleblock_attr_map(descriptions, sp_path, numbers[fname], total_sheets, sub=sub)
         sheet_specs.append({
             "path": str(sp_path),
             "dwt": str(panel_dwt if is_panel else template_dwt),
-            "sheet_no": f"{idx0 + 1:02d}",
+            "sheet_no": numbers[fname],
             "tb": tb_map,
         })
 
-    wdp_path.write_text("\n".join(header_lines) + "\n", encoding="utf-8")
-
+    errors = acade_standard.wdp_errors(std, header_lines)
+    if errors:
+        raise ValueError(f"{template_wdp.name} does not match the standard: " + "; ".join(errors))
+    # Files this tool writes as text. An existing one is kept; a different .wdp stops the tool before anything is written.
+    texts = {
+        wdp_path: "\n".join(header_lines) + "\n",
+        project_dir / acade_standard.PROJECT_FILE: json.dumps(cfg, indent=2, ensure_ascii=False) + "\n",
+        # Must exist before the project is activated: ACADE reads it at that moment.
+        project_dir / acade_standard.FAMILY_FILE: acade_standard.family_file_text(std).replace("\r\n", "\n"),
+    }
+    wrong_family_files = [e for e in acade_standard.family_file_errors(std, project_dir) if "is missing" not in e]
+    if wrong_family_files:
+        raise FileExistsError("Nothing was changed: " + "; ".join(wrong_family_files))
     wdt_src = SKILL_ROOT / "templates" / "default_iec_bilingual.wdt"
     if wdt_src.exists():
         wdt_txt = wdt_src.read_text(encoding="utf-8")
-        (project_dir / f"{project_name}.wdt").write_text(wdt_txt, encoding="utf-8")
-        (project_dir / "DEFAULT.WDT").write_text(wdt_txt, encoding="utf-8")
+        texts[project_dir / f"{project_name}.wdt"] = texts[project_dir / "DEFAULT.WDT"] = wdt_txt
+    if wdp_path.exists() and wdp_path.read_text(encoding="utf-8", errors="replace") != texts[wdp_path]:
+        raise FileExistsError(f"{wdp_path} exists with other content; nothing was changed. Use another project_name, or edit it in Project Manager.")
+    others = [p.name for p in project_dir.glob("*.wdp") if not _same_path(p, wdp_path)] if project_dir.exists() else []
+    if others:
+        raise FileExistsError(f"{project_dir} already contains {', '.join(others)}; use one folder per project.")
+
+    warnings = _titleblock_warnings(descriptions)
+    root = STANDARD["folders"]["acade_root"]
+    if not os.path.normcase(str(project_dir)).startswith(os.path.normcase(os.path.abspath(root)) + os.sep):
+        warnings.append(f"{project_dir} is outside the standard ACADE folder {root}.")
+    new_texts = [p for p in texts if not p.exists()]
+    if args.get("dry_run"):
+        return {
+            "dry_run": True,
+            "wdp": wdp_path.as_posix(),
+            "standard": f"{std['standard_id']} {std['version']}",
+            "sheets": numbers,
+            "would_create": [p.as_posix() for p in new_texts] + [Path(s["path"]).as_posix() for s in sheet_specs if not Path(s["path"]).exists()],
+            "warnings": warnings,
+        }
+
+    project_dir.mkdir(parents=True, exist_ok=True)
+    for path in new_texts:
+        path.write_text(texts[path], encoding="utf-8")
 
     shutil_mod = __import__("shutil")
     created: list[str] = []
@@ -594,7 +683,7 @@ def tool_acade_project_init(args: dict[str, Any]) -> dict[str, Any]:
         f'(command "_AEREBUILDDB") (setvar "FILEDIA" 1) (getvar "DWGNAME"))',
         timeout_sec=50.0,
     )
-    return {"wdp": wdp_posix, "created_dwgs": created, "active": str(first_dwg), "warnings": _titleblock_warnings(descriptions)}
+    return {"wdp": wdp_posix, "created_dwgs": created, "active": str(first_dwg), "sheets": numbers, "warnings": warnings}
 
 
 SECOND_POLE_BLOCK_MAP = {
@@ -632,7 +721,7 @@ def _lisp_trim_wire_under_ent(ent_var: str = "_ent") -> str:
         '(foreach _t2 _p2 (foreach _t8 _p8 '
         '(if (< (abs (- (car _t2) (car _t8))) 0.25) '
         '(progn (setq _vx (car _t2) _vyhi (max (cadr _t2) (cadr _t8)) _vylo (min (cadr _t2) (cadr _t8)) '
-        '_wss (ssget "C" (list (- _vx 0.3) _vylo) (list (+ _vx 0.3) _vyhi) \'((0 . "LINE") (8 . "PWR_*,CTRL_*,SIG_*,SAFE_*")))) '
+        f'_wss (ssget "C" (list (- _vx 0.3) _vylo) (list (+ _vx 0.3) _vyhi) \'((0 . "LINE") (8 . "{WIRE_LAYER_FILTER}")))) '
         '(if _wss (progn (setq _wi 0) (while (< _wi (sslength _wss)) '
         '(setq _wl (ssname _wss _wi) _wd (entget _wl) _la (cdr (assoc 8 _wd)) '
         '_lp1 (cdr (assoc 10 _wd)) _lp2 (cdr (assoc 11 _wd))) '
@@ -646,7 +735,7 @@ def _lisp_trim_wire_under_ent(ent_var: str = "_ent") -> str:
         '(foreach _t4 _p4 (foreach _t1 _p1 '
         '(if (< (abs (- (cadr _t4) (cadr _t1))) 0.25) '
         '(progn (setq _hy (cadr _t4) _hxhi (max (car _t4) (car _t1)) _hxlo (min (car _t4) (car _t1)) '
-        '_wss (ssget "C" (list _hxlo (- _hy 0.3)) (list _hxhi (+ _hy 0.3)) \'((0 . "LINE") (8 . "PWR_*,CTRL_*,SIG_*,SAFE_*")))) '
+        f'_wss (ssget "C" (list _hxlo (- _hy 0.3)) (list _hxhi (+ _hy 0.3)) \'((0 . "LINE") (8 . "{WIRE_LAYER_FILTER}")))) '
         '(if _wss (progn (setq _wi 0) (while (< _wi (sslength _wss)) '
         '(setq _wl (ssname _wss _wi) _wd (entget _wl) _la (cdr (assoc 8 _wd)) '
         '_lp1 (cdr (assoc 10 _wd)) _lp2 (cdr (assoc 11 _wd))) '
@@ -683,15 +772,17 @@ def _build_symbol_lisp(
     """
     bn_up = block_name.upper().removesuffix(".DWG")
     x0, y0 = float(pt[0]), float(pt[1])
-    # Guard 0: Enforce Safe Schematic Viewport Drawing Zone (X in [25..405], Y in [12..276], outside Title Block [235..415, 5..45])
+    # Guard 0: insertion points stay in the standard's safe zone and clear of the title block
     max_x = x0 + max(0, poles - 1) * pole_spacing
-    if x0 < 22.0 or max_x > 410.0 or y0 < 10.0 or y0 > 278.0:
+    sx0, sx1, sy0, sy1 = acade_layout.SAFE_ZONE
+    tx0, tx1, ty0, ty1 = acade_layout.TITLEBLOCK_ZONE
+    if x0 < sx0 or max_x > sx1 or y0 < sy0 or y0 > sy1:
         raise ValueError(
-            f"Safe Zone Violation: Symbol '{block_name}' at ({x0}, {y0}) exceeds Schematic Safe Zone [25..405, 12..276]!"
+            f"Safe Zone Violation: Symbol '{block_name}' at ({x0}, {y0}) exceeds Schematic Safe Zone [{sx0:g}..{sx1:g}, {sy0:g}..{sy1:g}]!"
         )
-    if max_x > 232.0 and y0 < 45.0:
+    if max_x > tx0 - acade_layout.TITLEBLOCK_CLEARANCE and y0 < ty1:
         raise ValueError(
-            f"Title Block Clash: Symbol '{block_name}' at ({x0}, {y0}) intrudes into Paper Space Title Block zone [235..415, 5..45]!"
+            f"Title Block Clash: Symbol '{block_name}' at ({x0}, {y0}) intrudes into Paper Space Title Block zone [{tx0:g}..{tx1:g}, {ty0:g}..{ty1:g}]!"
         )
 
     is_child_blk = (len(bn_up) >= 4 and bn_up[0] in ("H", "V") and bn_up[3] == "2") or bn_up in ("VW02", "HW02")
@@ -801,6 +892,10 @@ def tool_acade_draw_smart_wires_and_arrows(args: dict[str, Any]) -> dict[str, An
     wire_layers = args.get("wire_layers") or []
     dots = args.get("dots") or []
     wires = _split_wires_at_dots(args.get("wires") or [], dots)
+    prefixes = tuple(p.rstrip("*") for p in STANDARD["layers"]["wire_patterns"])
+    bad = sorted({str(w["layer"]) for w in wires if not str(w["layer"]).upper().startswith(prefixes)})
+    if bad:
+        raise ValueError(f"Layers {bad} are not wire layers in the standard ({WIRE_LAYER_FILTER}); ACADE would not treat these lines as wires.")
     arrows = args.get("arrows") or []
     auto_save = bool(args.get("auto_save", True))
 
@@ -1211,6 +1306,32 @@ def tool_acade_sync_panel_footprints(args: dict[str, Any]) -> dict[str, Any]:
 def tool_acade_run_reports_and_retag(args: dict[str, Any]) -> dict[str, Any]:
     """Place equipotential %S%N WD_WNH/WD_WNV wire-number blocks (reading WD_M SHEET, grouping connected segments), rebuild DB, retag, and update Title Block."""
     sheet_paths = args.get("sheet_paths") or []
+    if STANDARD["formats"]["wire_number"] != "%S%N":
+        raise ValueError(f"This tool only numbers wires as %S%N, but the standard says {STANDARD['formats']['wire_number']}.")
+
+    # Read the project and its sheet numbers first, so a project that breaks its standard is refused before any change.
+    wdp_descs: dict[str, str] = {}
+    wdp_sheets: list[str] = []
+    wdp_file: Path | None = None
+    if args.get("wdp_path"):
+        wdp_file = Path(args["wdp_path"]).resolve()
+    elif sheet_paths:
+        p0 = Path(sheet_paths[0]).resolve()
+        wdp_file = next((w for d in (p0.parent, p0.parent.parent) for w in sorted(d.glob("*.wdp"))), None)
+    if wdp_file:
+        wdp_descs, wdp_sheets = _parse_wdp_metadata(wdp_file)
+    sheet_warnings: list[str] = []
+    numbers: dict[str, str] = {}
+    if sheet_paths:
+        std, cfg = acade_standard.load_project(wdp_file.parent if wdp_file else Path(sheet_paths[0]).resolve().parent, STANDARD)
+        given = [Path(sp).name for sp in sheet_paths]
+        extra = [n for n in given if n not in wdp_sheets]
+        if cfg and extra:
+            raise ValueError(f"Sheets not listed in {wdp_file.name if wdp_file else 'a .wdp file'}: {', '.join(extra)}")
+        numbers, sheet_warnings = _sheet_numbers(std, cfg, wdp_sheets or given)
+        for i, name in enumerate(given, start=1):
+            numbers.setdefault(name, f"{i:02d}")
+
     # Read real SHEET attribute from WD_M, group connected LINE segments into equipotential nets, skip fixed arrows & already-numbered nets
     wnum_lisp = (
         '(defun _wdm_sheet (/ ss e n d sh) (setq sh "01") '
@@ -1220,7 +1341,7 @@ def tool_acade_run_reports_and_retag(args: dict[str, Any]) -> dict[str, Any]:
         '(setq d (entget n)) (if (= (strcase (cdr (assoc 2 d))) "SHEET") (setq sh (cdr (assoc 1 d)))) '
         '(setq n (entnext n))))) sh) '
         '(defun _ptk (p) (strcat (rtos (car p) 2 1) "," (rtos (cadr p) 2 1))) '
-        '(setq _sh (_wdm_sheet) _wss (ssget "X" \'((0 . "LINE") (8 . "PWR_*,CTRL_*,SIG_*,SAFE_*")))) '
+        f'(setq _sh (_wdm_sheet) _wss (ssget "X" \'((0 . "LINE") (8 . "{WIRE_LAYER_FILTER}")))) '
         '(if _wss (progn (setq _segs nil _wi 0) '
         '(while (< _wi (sslength _wss)) '
         '(setq _we (entget (ssname _wss _wi)) _p1 (cdr (assoc 10 _we)) _p2 (cdr (assoc 11 _we)) '
@@ -1279,30 +1400,14 @@ def tool_acade_run_reports_and_retag(args: dict[str, Any]) -> dict[str, Any]:
     res = _run_acade_lisp_checked(lisp_body, req_fns, auto_save=bool(args.get("auto_save", True)))
     res["components_retagged"] = retag
 
-    # Locate .wdp metadata if available so WD_M.SHEET and TITLE_BLOCK_A3_BILINGUAL are deterministically stamped across all sheets
-    wdp_descs: dict[str, str] = {}
-    wdp_sheets: list[str] = []
-    search_dirs: list[Path] = []
-    if args.get("wdp_path"):
-        wp = Path(args["wdp_path"]).resolve()
-        wdp_descs, wdp_sheets = _parse_wdp_metadata(wp)
-    elif sheet_paths:
-        p0 = Path(sheet_paths[0]).resolve()
-        search_dirs = [p0.parent, p0.parent.parent]
-        for sd in search_dirs:
-            wdps = sorted(sd.glob("*.wdp"))
-            if wdps:
-                wdp_descs, wdp_sheets = _parse_wdp_metadata(wdps[0])
-                break
-
+    # Stamp WD_M.SHEET and TITLE_BLOCK_A3_BILINGUAL on every given sheet
     total_sh = max(len(wdp_sheets), len(sheet_paths), 1)
-    for idx0, sp in enumerate(sheet_paths):
+    for sp in sheet_paths:
         sp_path = Path(sp).resolve()
-        sh_idx = (wdp_sheets.index(sp_path.name) + 1) if sp_path.name in wdp_sheets else (idx0 + 1)
-        sh_str = f"{sh_idx:02d}"
+        sh_str = numbers[sp_path.name]
         fl = sp_path.name.lower()
         sub = "PANEL" if ("panel" in fl or "-lay-" in fl or "_lay_" in fl) else "SCH"
-        tb_map = _build_titleblock_attr_map(wdp_descs, sp_path, sh_idx, total_sh, sub=sub)
+        tb_map = _build_titleblock_attr_map(wdp_descs, sp_path, sh_str, total_sh, sub=sub)
         if not wdp_descs:  # no project data: keep what is already in the title block
             for field in TITLEBLOCK_FIELDS:
                 tb_map.pop(field, None)
@@ -1316,7 +1421,7 @@ def tool_acade_run_reports_and_retag(args: dict[str, Any]) -> dict[str, Any]:
         )
     if sheet_paths:
         _run_acade_lisp_checked('(command "_AEREBUILDDB")', ["c:wd_insym2"], auto_save=True)
-        res["warnings"] = _titleblock_warnings(wdp_descs) if wdp_descs else [
+        res["warnings"] = sheet_warnings + _titleblock_warnings(wdp_descs) if wdp_descs else sheet_warnings + [
             "No .wdp project data found: project fields in the title blocks were not written from the project. Pass wdp_path."
         ]
     return res
@@ -2165,13 +2270,15 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "project_dir": {"type": "string"},
-                "project_name": {"type": "string"},
-                "sheets": {"type": "array", "items": {"type": "object"}},
+                "project_name": {"type": "string", "description": "Name of the .wdp file. ACADE names the project database after it, so keep it unique."},
+                "project_code": {"type": "string", "description": "2-12 characters A-Z or 0-9, used in every sheet name. Ask the user."},
+                "sheets": {"type": "array", "items": {"type": "object"}, "description": "[{file, desc, sub}]. file = [Sheet]_[project_code]-EL-[SCH|LAY|WIR|DET|ASM]-[PascalCase].dwg. The unique prefix (04, 06B) is the sheet number."},
                 "descriptions": {"type": "object"},
                 "template_dwt": {"type": "string"},
                 "template_wdp": {"type": "string"},
+                "dry_run": {"type": "boolean", "default": False, "description": "Only list what would be created. Show it to the user first."},
             },
-            "required": ["project_dir", "project_name"],
+            "required": ["project_dir", "project_name", "project_code"],
         },
     },
     {
@@ -2273,7 +2380,7 @@ TOOLS = [
     },
     {
         "name": "acade_sync_panel_footprints",
-        "description": "Query COMP (+MAIN_PNL, +DOOR) from Project Scratch .mdb and insert 1:1 Panel Footprints (P_TAG1) on 07_panel_layout.dwg. Fail-Closed if the footprint block is missing, unless allow_placeholder=true (PLACEHOLDER blocks fail the Gatekeeper).",
+        "description": "Query COMP (+MAIN_PNL, +DOOR) from Project Scratch .mdb and insert 1:1 Panel Footprints (P_TAG1) on the panel layout sheet. Fail-Closed if the footprint block is missing, unless allow_placeholder=true (PLACEHOLDER blocks fail the Gatekeeper).",
         "inputSchema": {
             "type": "object",
             "properties": {

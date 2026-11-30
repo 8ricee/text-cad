@@ -59,7 +59,7 @@
 
 ### G. Quy chuẩn Kiến trúc Mạng Truyền thông Công nghiệp (`PROFINET`, `Modbus RTU / TCP`)
 1. **Mạng `PROFINET` / `Industrial Ethernet` (`Modbus TCP`):**
-   - **Sơ đồ Topology:** Trên trang `06_plc_io_wiring.dwg` (hoặc trang Network riêng), vẽ rõ cấu trúc mạng (Hình sao `Star` qua Switch công nghiệp `SCALANCE`, đường thẳng `Line` qua 2 cổng tích hợp `X1 P1 / X1 P2`, hoặc mạch vòng dự phòng `MRP Ring`).
+   - **Sơ đồ Topology:** Trên trang `06_[ProjectCode]-EL-SCH-PlcIoWiring.dwg` (hoặc trang Network riêng), vẽ rõ cấu trúc mạng (Hình sao `Star` qua Switch công nghiệp `SCALANCE`, đường thẳng `Line` qua 2 cổng tích hợp `X1 P1 / X1 P2`, hoặc mạch vòng dự phòng `MRP Ring`).
    - **Chuẩn Cáp & Đầu nối:** Chỉ định rõ cáp xanh công nghiệp **`PROFINET Type A/B/C Cat5e/Cat6a Shielded (2×2×AWG22)`** và đầu cắm kim loại `RJ45 FastConnect` ($180^\circ$ hoặc $90^\circ$).
    - **Thông tin bắt buộc trên mỗi Node thiết bị (PLC, HMI, VFD, Remote I/O ET200SP):**
      `TAG (-A1, -U1...) | PROFINET DEVICE NAME (chữ thường ASCII) | IP ADDRESS & SUBNET MASK | PORT CONNECTION (From X1.P1 → To -A2:X1.P2)`.

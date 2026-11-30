@@ -4,16 +4,28 @@
 - parse_sheet_dump(): turn the AutoLISP dump written by acade_sheet_state into a structured sheet state.
 - free_slots() / allocate_origin_x(): find free vertical columns on a ladder sheet so circuits never overlap.
 
-Coordinates follow SKILL.md §0: SAFE_ZONE = X[25..405] Y[12..276], TITLEBLOCK_ZONE = X[235..415] Y[5..45].
+Zones come from the ACADE standard (<skill>/standards/acade_standard.json). If it is missing or invalid, this module
+cannot be imported, so the MCP server does not start with other values.
 """
 
 from __future__ import annotations
 
+import os
+import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
-SAFE_ZONE = (25.0, 405.0, 12.0, 276.0)
-TITLEBLOCK_ZONE = (235.0, 415.0, 5.0, 45.0)
+SKILL_ROOT = Path(os.environ.get("ACADE_SKILL_ROOT") or (Path(__file__).resolve().parent.parent / "skills" / "autocad-electrical"))
+if str(SKILL_ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(SKILL_ROOT / "scripts"))
+
+import acade_standard  # noqa: E402
+
+STANDARD = acade_standard.load(SKILL_ROOT / "standards" / "acade_standard.json")
+SAFE_ZONE = tuple(float(v) for v in STANDARD["drawing"]["safe_zone"])  # X min, X max, Y min, Y max
+TITLEBLOCK_ZONE = tuple(float(v) for v in STANDARD["drawing"]["titleblock_zone"])
+TITLEBLOCK_CLEARANCE = float(STANDARD["drawing"]["titleblock_clearance"])
 SLOT_MARGIN = 6.0
 BUS_MIN_LENGTH = 200.0  # main L1/L2/L3/N/PE busbars span ~350 mm; shorter horizontals are rungs, not buses
 

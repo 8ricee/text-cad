@@ -7,7 +7,9 @@ description: Enforce strict folder structure and technical file naming standards
 
 ## 1. Fixed Root Directories (Thư Mục Gốc Cố Định)
 All CAD projects MUST be stored under the exact root directory matching the software:
-- **AutoCAD:** `F:\Projects\CAD\AutoCAD`
+- **AutoCAD (plain `.dwg`/`.dxf`, no `.wdp`):** `F:\Projects\CAD\AutoCAD`
+- **AutoCAD Electrical (`.wdp` projects):** `F:\Projects\CAD\AutoCAD-Electrical`
+  *(Folders and sheet names come from `autocad-electrical/standards/acade_standard.json`. Existing projects stay where they are: never move, rename or delete them unless the user asks. / Dự án cũ giữ nguyên vị trí: không di chuyển, đổi tên hay xóa khi người dùng chưa yêu cầu.)*
 - **Autodesk Inventor:** `F:\Projects\CAD\Inventor`
 
 ## 2. Mandatory Execution Gate (Cổng Kiểm Soát Kép: Hành Chính + Kỹ Thuật)
@@ -35,7 +37,7 @@ All CAD projects MUST be stored under the exact root directory matching the soft
   - `ClientCode`: 2–5 uppercase letters / Mã khách hàng (e.g., `HP`, `NHC`, `INT`).
   - `ProjectName`: Concise `PascalCase` name / Tên dự án ngắn gọn (e.g., `BeltWeigherRetrofit`, `FEMS_Panel`).
 
-## 4. AutoCAD Standard (`F:\Projects\CAD\AutoCAD\[ProjectFolder]`)
+## 4. AutoCAD & AutoCAD Electrical Standard (`[Root from section 1]\[ProjectFolder]`)
 
 ### Standard Subfolders (Cấu trúc thư mục con)
 - `01_Drawings/` — Active working `.dwg` files (File `.dwg` đang làm việc).
@@ -46,7 +48,7 @@ All CAD projects MUST be stored under the exact root directory matching the soft
 
 ### File Naming Format (Quy chuẩn tên file)
 - **File `.dwg`/`.dxf` đang làm việc (trong `01_Drawings/`):** `[ProjectCode]-[Discipline]-[DocType]-[Description].[ext]` *(KHÔNG gắn hậu tố `_R00` lên file đang làm việc — phiên bản được quản lý bằng Git và thuộc tính `REV` trong Khung tên; chỉ gắn `_R[XX]` lên bản xuất tĩnh trong `03_Issued_PDF/` hoặc `05_Exports/`)*.
-- **Dự án AutoCAD Electrical (`.wdp`):** Cho phép tiền tố số tờ `[SheetNo]` ở đầu để tương thích `Project Manager`: `[SheetNo]_[ProjectCode]-[Discipline]-[DocType]-[Description].dwg` (VD: `07_BW500-EL-LAY-MainControlPanel.dwg`).
+- **Dự án AutoCAD Electrical (`.wdp`):** **Bắt buộc** dùng `[SheetNo]_[ProjectCode]-EL-[DocType]-[Description].dwg` (VD: `07_BW500-EL-LAY-MainControlPanel.dwg`, trang chèn thêm: `06B_BW500-EL-SCH-PlcIoWiring.dwg`). `SheetNo` gồm 2 chữ số, có thể thêm một chữ cái in hoa, **không được trùng** và chính là số trang (`WD_M.SHEET`, số dây `0401`). `ProjectCode` gồm 2–12 ký tự `A-Z`/`0-9`; phải hỏi người dùng. Chỉ áp dụng cho dự án mới; dự án cũ chỉ được báo khác biệt.
 - **Discipline (Bộ môn):**
   - `EL`: Electrical / Industrial Panels (Điện công nghiệp / Tủ điện)
   - `ME`: Mechanical / Structure (Cơ khí / Kết cấu)

@@ -1,7 +1,13 @@
-"""Check project conventions against SKILL.md §0 (single source of truth).
+"""Check everything that uses the ACADE standard (standards/acade_standard.json, the single source).
 
-Runs on any OS without AutoCAD. Reads the ```conventions block in SKILL.md and cross-checks:
-  - .wdp       : tag format ?[5], wire-number format ?[9], X-zones ?[22], LINK ?[44], LOCBOX ?[58]
+Runs on any OS without AutoCAD and cross-checks:
+  - SKILL.md   : section 0 is generated from the standard
+  - .wdp       : ?[5] tag, ?[9] wire number, ?[22] X-zones, ?[26] wire layers, ?[44] LINK, ?[58] LOCBOX;
+                 with acade_project.json next to it, also its sheet names and numbers
+  - documents  : wire layers (cad-layers-and-colors.md), folders and sheet names (cad-project-naming)
+  - code       : no repeated zones or wire layer filter, no wire layer outside the standard
+  - families   : catalog FAMILY, PLC LOC and WIRETYPE are codes of the standard
+  (The .dwt templates cannot be read here; the Gatekeeper checks WD_M in the drawings.)
   - catalog    : one ASSYCODE per row, no ';' in COILPINS, MFG upper case, MPCB IR_RANGE_A present,
                  6-terminal motors not mapped to VMO13, every catalog row has a footprint (except motors)
                  and every footprint has a catalog row (BOM gap)
@@ -9,7 +15,6 @@ Runs on any OS without AutoCAD. Reads the ```conventions block in SKILL.md and c
   - PLC CSV    : valid tags (no ':' / spaces), CODE in catalog, no duplicate parent tags,
                  no neutral-only colours on signal wires, SPARE ratio per module
   - nameplates : valid tags
-  - Gatekeeper : TITLEBLOCK_ZONE / FRAME_ZONE constants equal §0
   - PLC parts  : MFG/CAT, child blocks and safety inputs (same checks as acade_build_plc_from_csv)
   - MCP server : no hard-coded catalog part numbers (except the two parts of the safety macro)
   - Command names: no retired/incorrect AE* command names (references/acade-command-reference.md)
@@ -27,6 +32,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+import acade_standard
 import design_checks
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
@@ -34,26 +40,9 @@ TPL = SKILL_DIR / "templates"
 TAG_RE = re.compile(r"^[-=+][A-Za-z0-9_.]+$")
 
 
-def load_conventions(skill_md: Path) -> dict[str, str]:
-    text = skill_md.read_text(encoding="utf-8")
-    m = re.search(r"```conventions\n(.*?)```", text, re.S)
-    if not m:
-        raise SystemExit("SKILL.md has no ```conventions block (§0).")
-    conv: dict[str, str] = {}
-    for line in m.group(1).splitlines():
-        if "=" in line:
-            k, v = line.split("=", 1)
-            conv[k.strip()] = v.strip()
-    return conv
-
-
 def read_csv(path: Path) -> list[dict[str, str]]:
     with path.open("r", encoding="utf-8-sig", newline="") as f:
         return [{k: (v or "").strip() for k, v in r.items()} for r in csv.DictReader(f)]
-
-
-def zone(val: str) -> tuple[float, ...]:
-    return tuple(float(v) for v in val.split(","))
 
 
 class Report:
@@ -68,23 +57,65 @@ class Report:
         self.warnings.append(f"[{where}] {msg}")
 
 
-def check_wdp(rep: Report, conv: dict[str, str], wdp: Path) -> None:
-    vals: dict[str, str] = {}
-    for line in wdp.read_text(encoding="utf-8", errors="replace").splitlines():
-        m = re.match(r"^\?\[(\d+)\](.*)$", line.strip())
-        if m:
-            vals[m.group(1)] = m.group(2).strip()
-    expect = {
-        "5": ("TAG_FORMAT", conv["TAG_FORMAT"]),
-        "9": ("WIRE_FORMAT", conv["WIRE_FORMAT"]),
-        "22": ("XZONES", conv["XZONES"]),
-        "44": ("LAYER_LINK", conv["LAYER_LINK"]),
-        "58": ("LAYER_LOCBOX", conv["LAYER_LOCBOX"]),
-    }
-    for idx, (key, want) in expect.items():
-        got = vals.get(idx)
-        if got != want:
-            rep.err(wdp.name, f"?[{idx}] = {got!r}, but §0 {key} = {want!r}")
+def check_wdp(rep: Report, std: dict, wdp: Path) -> None:
+    for msg in acade_standard.wdp_errors(std, wdp.read_text(encoding="utf-8", errors="replace").splitlines()):
+        rep.err(wdp.name, msg)
+
+
+def check_skill_block(rep: Report, std: dict, skill_md: Path) -> None:
+    if not acade_standard.skill_block_ok(std, skill_md):
+        rep.err(skill_md.name, "section 0 differs from standards/acade_standard.json (run scripts/acade_standard.py --write)")
+
+
+def check_layers_and_names(rep: Report, std: dict, layers_md: Path, naming_md: Path) -> None:
+    """Documents that repeat parts of the standard must contain the same values."""
+    text = layers_md.read_text(encoding="utf-8")
+    for layer in std["layers"]["wires"]:
+        if f"`{layer}`" not in text:
+            rep.err(layers_md.name, f"wire layer {layer} is missing")
+    if not naming_md.exists():
+        rep.warn("cad-project-naming", f"{naming_md} not found; folder and file name rules not checked")
+        return
+    text = naming_md.read_text(encoding="utf-8")
+    for key, root in std["folders"].items():
+        if f"`{root.replace('/', chr(92))}`" not in text:
+            rep.err(f"cad-project-naming/{naming_md.name}", f"{key} {root} is missing")
+    examples = re.findall(r"\b\d{2}[A-Z]?_[A-Z0-9]+-EL-[A-Za-z0-9-]+\.dwg\b", text)
+    if not examples:
+        rep.err(f"cad-project-naming/{naming_md.name}", "no example of an ACADE sheet name")
+    for msg in (m for name in examples for m in acade_standard.sheet_errors(std, [name])):
+        rep.err(f"cad-project-naming/{naming_md.name}", msg)
+
+
+def check_sources(rep: Report, std: dict, server: Path, layout: Path, audit: Path) -> None:
+    """Code must read the standard, not repeat its zones, layer filter or unknown wire layers."""
+    wire_filter = ",".join(std["layers"]["wire_patterns"])
+    prefixes = tuple(p.rstrip("*") for p in std["layers"]["wire_patterns"])
+    layer_re = re.compile(r"(?:" + "|".join(map(re.escape, prefixes)) + r")[A-Z0-9]+_[A-Z]+_\d+(?:\.\d+)?")
+    for path in (server, layout, audit):
+        if not path.exists():
+            rep.warn("sources", f"{path} not found; not checked")
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Tuple):
+                names = [t.id for t in node.targets if isinstance(t, ast.Name) and t.id.endswith("_ZONE")]
+                if names:
+                    rep.err(f"{path.name}:{node.lineno}", f"{names[0]} repeats the standard; read it from acade_standard")
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                if wire_filter in node.value:
+                    rep.err(f"{path.name}:{node.lineno}", "wire layer filter is hard-coded; read it from acade_standard")
+                for layer in layer_re.findall(node.value):
+                    if layer not in std["layers"]["wires"]:
+                        rep.err(f"{path.name}:{node.lineno}", f"wire layer {layer} is not in the standard")
+
+
+def check_families(rep: Report, std: dict, cat_rows: list[dict[str, str]]) -> None:
+    for r in cat_rows:
+        if r.get("FAMILY") not in std["families"]:
+            msg = f"FAMILY {r.get('FAMILY')!r} is not a family code of the standard"
+            # An unverified part cannot be released anyway, so it is only a warning.
+            (rep.warn if r.get("VERIFIED", "Y").upper() == "N" else rep.err)(f"catalog {r['CAT']}", msg)
 
 
 def check_catalog(rep: Report, cat_rows: list[dict[str, str]], fp_rows: list[dict[str, str]]) -> None:
@@ -115,16 +146,20 @@ def check_catalog(rep: Report, cat_rows: list[dict[str, str]], fp_rows: list[dic
         rep.err(f"footprint {cat}", f"{mfg} {cat} has a footprint but no catalog_master_seed.csv row (missing from BOM)")
 
 
-def check_plc(rep: Report, conv: dict[str, str], plc_rows: list[dict[str, str]], cat_rows: list[dict[str, str]], name: str) -> None:
+def check_plc(rep: Report, std: dict, plc_rows: list[dict[str, str]], cat_rows: list[dict[str, str]], name: str) -> None:
     cats = {r["CAT"].upper() for r in cat_rows}
-    neutral = {c.strip().upper() for c in conv["NEUTRAL_ONLY_COLORS"].split(",")}
-    min_ratio = float(conv["SPARE_MIN_RATIO"])
+    neutral = {c.upper() for c in std["layers"]["neutral_only_colors"]}
+    min_ratio = float(std["plc"]["spare_min_ratio"])
     parents: dict[str, int] = defaultdict(int)
     modules: dict[tuple[str, str], list[dict[str, str]]] = defaultdict(list)
     for i, r in enumerate(plc_rows, start=2):
         where = f"{name}:{i}"
         tag, blk = r.get("TAG", ""), r.get("BLOCK", "").upper()
         modules[(r.get("RACK", "0"), r.get("SLOT", ""))].append(r)
+        if r.get("LOC") not in std["locations"]:
+            rep.err(where, f"LOC {r.get('LOC')!r} is not a location code of the standard")
+        if r.get("WIRETYPE") not in std["layers"]["wires"]:
+            rep.err(where, f"WIRETYPE {r.get('WIRETYPE')!r} is not a wire layer of the standard")
         if r.get("CODE", "").upper() not in cats:
             rep.err(where, f"CODE {r.get('CODE')!r} not in catalog_master_seed.csv")
         if tag.upper() == "SPARE":
@@ -154,21 +189,6 @@ def check_nameplates(rep: Report, rows: list[dict[str, str]]) -> None:
         tag = r.get("TAG", "")
         if tag.startswith(("-", "=", "+")) and not TAG_RE.match(tag):
             rep.err(f"nameplate {r.get('NP_NO')}", f"invalid TAG {tag!r}")
-
-
-def _module_constant(path: Path, name: str) -> object | None:
-    for node in ast.parse(path.read_text(encoding="utf-8")).body:
-        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
-            return ast.literal_eval(node.value)
-    return None
-
-
-def check_gatekeeper(rep: Report, conv: dict[str, str]) -> None:
-    audit = SKILL_DIR / "scripts" / "acade_electrical_audit.py"
-    for key in ("TITLEBLOCK_ZONE", "FRAME_ZONE"):
-        got = _module_constant(audit, key)
-        if got is None or tuple(float(v) for v in got) != zone(conv[key]):
-            rep.err("acade_electrical_audit.py", f"{key} = {got}, but §0 {key} = {conv[key]}")
 
 
 # The safety macro is built for exactly these two parts; every other part must come from the caller or the CSV.
@@ -227,16 +247,32 @@ def main() -> None:
     ap.add_argument("--nameplates", type=Path, default=TPL / "nameplate_schedule.csv")
     args = ap.parse_args()
 
-    conv = load_conventions(SKILL_DIR / "SKILL.md")
+    try:
+        std = acade_standard.load()
+        project_std, cfg = acade_standard.load_project(args.wdp.resolve().parent, std)
+    except acade_standard.StandardError as exc:
+        print(f"ERROR {exc}")
+        sys.exit(1)
     rep = Report()
     cat_rows = read_csv(args.catalog)
-    check_wdp(rep, conv, args.wdp)
+    check_wdp(rep, project_std, args.wdp)
+    if cfg:
+        lines = args.wdp.read_text(encoding="utf-8", errors="replace").splitlines()
+        names = [ln.strip() for ln in lines if ln.strip().lower().endswith(".dwg") and not ln.startswith(("*", "+", "?", "="))]
+        for msg in acade_standard.sheet_errors(project_std, names, cfg["project_code"]):
+            rep.err(args.wdp.name, msg)
+    mcp_dir = SKILL_DIR.parent.parent / "mcp_servers"
+    check_skill_block(rep, std, SKILL_DIR / "SKILL.md")
+    check_layers_and_names(rep, std, SKILL_DIR / "references" / "cad-layers-and-colors.md",
+                           SKILL_DIR.parent / "cad-project-naming" / "SKILL.md")
+    check_sources(rep, std, mcp_dir / "autocad_mcp_server.py", mcp_dir / "acade_layout.py",
+                  SKILL_DIR / "scripts" / "acade_electrical_audit.py")
+    check_families(rep, std, cat_rows)
     check_catalog(rep, cat_rows, read_csv(args.footprints))
     plc_rows = read_csv(args.plc_csv)
-    check_plc(rep, conv, plc_rows, cat_rows, args.plc_csv.name)
+    check_plc(rep, project_std, plc_rows, cat_rows, args.plc_csv.name)
     check_plc_parts(rep, plc_rows, cat_rows, args.plc_csv.name)
     check_nameplates(rep, read_csv(args.nameplates))
-    check_gatekeeper(rep, conv)
     check_no_default_parts(rep, cat_rows)
     check_command_names(rep)
 

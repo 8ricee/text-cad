@@ -26,6 +26,9 @@ Fails closed (passed=False, exit code 2) if ANY metric > 0:
 15. placeholder_blocks (v3.4): any block instance carrying PLACEHOLDER=1 (ezdxf-generated symbol/footprint
     that has not been reviewed and re-saved in AESYMBUILDER).
 
+16. standard_mismatches (v3.5): .wdp settings, sheet names/numbers or WD_M (TAGFMT, WIREFMT, SHEET) differ from
+    standards/acade_standard.json. Projects without acade_project.json only get legacy_standard_differences.
+
 v3.3 fail-closed rules: accoreconsole.exe missing, --project-dir missing, zero DWGs found, or fewer
 DWGs inspected than sheets listed in the Scratch DB [FILETIME] table => passed=False (exit 2).
 """
@@ -39,13 +42,20 @@ import json
 import math
 import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any
 
-# Single source of truth for project conventions (SKILL.md §0). Keep in sync with check_conventions.py.
-TITLEBLOCK_ZONE = (235.0, 415.0, 5.0, 45.0)  # X min, X max, Y min, Y max (Paper Space A3)
-FRAME_ZONE = (20.0, 415.0, 5.0, 287.0)
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import acade_standard  # noqa: E402
+
+# All values come from standards/acade_standard.json; a missing or invalid standard stops the Gatekeeper.
+STANDARD = acade_standard.load()
+TITLEBLOCK_ZONE = tuple(float(v) for v in STANDARD["drawing"]["titleblock_zone"])  # X min, X max, Y min, Y max (Paper Space A3)
+FRAME_ZONE = tuple(float(v) for v in STANDARD["drawing"]["frame_zone"])
+WIRE_LAYER_FILTER = ",".join(STANDARD["layers"]["wire_patterns"])
 
 
 def _resolve_accore() -> Path:
@@ -222,9 +232,40 @@ def _analyze_sheet_netlist_drc(
     return shorts, unprotected_poles
 
 
-def _audit_dwgs_headless(dwg_paths: list[Path]) -> dict[str, list[dict[str, Any]]]:
+def wdm_differences(std: dict[str, Any], dwg_name: str, sheet: str, tag_fmt: str, wire_fmt: str) -> list[dict[str, Any]]:
+    """Differences between one drawing's WD_M block and the standard."""
+    expected = {
+        "TAGFMT": (tag_fmt, std["formats"]["tag"]),
+        "WIREFMT": (wire_fmt, std["formats"]["wire_number"]),
+    }
+    number = acade_standard.sheet_number(std, dwg_name)
+    if number is not None:
+        expected["SHEET"] = (sheet, number)
+    return [
+        {"dwg": dwg_name, "field": f"WD_M.{field}", "value": got, "expected": want}
+        for field, (got, want) in expected.items() if got != want
+    ]
+
+
+def project_differences(std: dict[str, Any], cfg: dict[str, Any] | None, wdp: Path | None, dwg_names: list[str]) -> list[dict[str, Any]]:
+    """Differences between the .wdp settings / sheet names and the standard."""
+    out: list[dict[str, Any]] = []
+    if wdp is None:
+        out.append({"field": "wdp", "issue": "no .wdp file found in the project folder"})
+    else:
+        lines = wdp.read_text(encoding="utf-8", errors="replace").splitlines()
+        out += [{"wdp": wdp.name, "issue": msg}
+                for msg in acade_standard.wdp_errors(std, lines) + acade_standard.family_file_errors(std, wdp.parent)]
+    out += [{"field": "sheet name", "issue": msg}
+            for msg in acade_standard.sheet_errors(std, dwg_names, cfg["project_code"] if cfg else None)]
+    return out
+
+
+def _audit_dwgs_headless(dwg_paths: list[Path], std: dict[str, Any] | None = None) -> dict[str, list[dict[str, Any]]]:
     """Run headless accoreconsole.exe inspection + Netlist DRC + Cross-Sheet SIGCODE Domain DRC across all project .dwg files."""
+    std = std or STANDARD
     findings: dict[str, list[dict[str, Any]]] = {
+        "standard_mismatches": [],
         "family_block_misuse_dwg": [],
         "modelspace_titleblock_violations": [],
         "unupdated_titleblocks": [],
@@ -257,7 +298,7 @@ def _audit_dwgs_headless(dwg_paths: list[Path]) -> dict[str, list[dict[str, Any]
         out_posix = out_path.as_posix()
         lisp = f"""(setq _f (open "{out_posix}" "w"))
 (write-line (strcat "TILEMODE|" (itoa (getvar "TILEMODE")) "|" (getvar "CTAB")) _f)
-(setq _lwss (ssget "X" '((0 . "LINE") (410 . "Model") (8 . "PWR_*,CTRL_*,SIG_*,SAFE_*"))))
+(setq _lwss (ssget "X" '((0 . "LINE") (410 . "Model") (8 . "{WIRE_LAYER_FILTER}"))))
 (if _lwss (progn (setq _li 0) (while (< _li (sslength _lwss))
   (setq _ld (entget (ssname _lwss _li)) _p1 (cdr (assoc 10 _ld)) _p2 (cdr (assoc 11 _ld)))
   (write-line (strcat "WIRE|" (cdr (assoc 8 _ld)) "|" (rtos (car _p1) 2 2) "|" (rtos (cadr _p1) 2 2) "|" (rtos (car _p2) 2 2) "|" (rtos (cadr _p2) 2 2)) _f)
@@ -267,7 +308,7 @@ def _audit_dwgs_headless(dwg_paths: list[Path]) -> dict[str, list[dict[str, Any]
   (setq _i 0)
   (while (< _i (sslength _ss))
     (setq _en (ssname _ss _i) _ed (entget _en) _bn (strcase (cdr (assoc 2 _ed))) _la (strcase (cdr (assoc 8 _ed))) _sp (cdr (assoc 410 _ed)) _ip (cdr (assoc 10 _ed)))
-    (setq _an (entnext _en) _tg "" _ptg "" _prj "" _dno "" _sh "" _shmax "" _sig "" _wno "" _ph "" _p2 nil _p8 nil _p4 nil _p1 nil _p0 nil)
+    (setq _an (entnext _en) _tg "" _ptg "" _prj "" _dno "" _sh "" _shmax "" _sig "" _wno "" _ph "" _tfmt "" _wfmt "" _p2 nil _p8 nil _p4 nil _p1 nil _p0 nil)
     (while (and _an (= (cdr (assoc 0 (entget _an))) "ATTRIB"))
       (setq _ad (entget _an) _ak (strcase (cdr (assoc 2 _ad))) _av (cdr (assoc 1 _ad)) _ap (cdr (assoc 10 _ad)) _fl (cdr (assoc 70 _ad)))
       (if (and (= _sp "Model") (= (logand _fl 1) 0) (/= _av "") (/= _bn "TITLE_BLOCK_A3_BILINGUAL"))
@@ -282,6 +323,8 @@ def _audit_dwgs_headless(dwg_paths: list[Path]) -> dict[str, list[dict[str, Any]
         ((= _ak "SIGCODE") (setq _sig _av))
         ((= _ak "WIRENO") (setq _wno _av))
         ((= _ak "PLACEHOLDER") (setq _ph _av))
+        ((= _ak "TAGFMT") (setq _tfmt _av))
+        ((= _ak "WIREFMT") (setq _wfmt _av))
         ((wcmatch _ak "X2TERM##") (setq _p2 (cons _ap _p2)))
         ((wcmatch _ak "X8TERM##") (setq _p8 (cons _ap _p8)))
         ((wcmatch _ak "X4TERM##") (setq _p4 (cons _ap _p4)))
@@ -291,7 +334,7 @@ def _audit_dwgs_headless(dwg_paths: list[Path]) -> dict[str, list[dict[str, Any]
       (setq _an (entnext _an))
     )
     (if (= _ph "1") (write-line (strcat "PH|" _bn "|" _tg _ptg) _f))
-    (if (= _bn "WD_M") (write-line (strcat "WDM|" _sp "|" _sh) _f))
+    (if (= _bn "WD_M") (write-line (strcat "WDM|" _sp "|" _sh "|" _tfmt "|" _wfmt) _f))
     (if (= _bn "TITLE_BLOCK_A3_BILINGUAL") (write-line (strcat "TB|" _sp "|" _prj "|" _dno "|" _sh "|" _shmax) _f))
     (if (and (wcmatch _bn "HA1S*,HA1D*,VA1S*,VA1D*") (/= _sig ""))
       (write-line (strcat "SIGARR|" _bn "|" _sig "|" _wno "|" (rtos (car _ip) 2 2) "|" (rtos (cadr _ip) 2 2)) _f))
@@ -313,7 +356,7 @@ def _audit_dwgs_headless(dwg_paths: list[Path]) -> dict[str, list[dict[str, Any]
       (if (< (abs (- (car _t2) (car _t8))) 0.4)
         (progn
           (setq _vx (car _t2) _vyhi (max (cadr _t2) (cadr _t8)) _vylo (min (cadr _t2) (cadr _t8)))
-          (setq _ws (ssget "C" (list (- _vx 0.4) _vylo) (list (+ _vx 0.4) _vyhi) '((0 . "LINE") (8 . "PWR_*,CTRL_*,SIG_*,SAFE_*"))))
+          (setq _ws (ssget "C" (list (- _vx 0.4) _vylo) (list (+ _vx 0.4) _vyhi) '((0 . "LINE") (8 . "{WIRE_LAYER_FILTER}"))))
           (if _ws (progn (setq _wj 0) (while (< _wj (sslength _ws))
             (setq _wd (entget (ssname _ws _wj)) _lp1 (cdr (assoc 10 _wd)) _lp2 (cdr (assoc 11 _wd)))
             (if (and (< (abs (- (car _lp1) _vx)) 0.4) (< (abs (- (car _lp2) _vx)) 0.4)
@@ -325,7 +368,7 @@ def _audit_dwgs_headless(dwg_paths: list[Path]) -> dict[str, list[dict[str, Any]
       (if (< (abs (- (cadr _t4) (cadr _t1))) 0.4)
         (progn
           (setq _hy (cadr _t4) _hxhi (max (car _t4) (car _t1)) _hxlo (min (car _t4) (car _t1)))
-          (setq _ws (ssget "C" (list _hxlo (- _hy 0.4)) (list _hxhi (+ _hy 0.4)) '((0 . "LINE") (8 . "PWR_*,CTRL_*,SIG_*,SAFE_*"))))
+          (setq _ws (ssget "C" (list _hxlo (- _hy 0.4)) (list _hxhi (+ _hy 0.4)) '((0 . "LINE") (8 . "{WIRE_LAYER_FILTER}"))))
           (if _ws (progn (setq _wj 0) (while (< _wj (sslength _ws))
             (setq _wd (entget (ssname _ws _wj)) _lp1 (cdr (assoc 10 _wd)) _lp2 (cdr (assoc 11 _wd)))
             (if (and (< (abs (- (cadr _lp1) _hy)) 0.4) (< (abs (- (cadr _lp2) _hy)) 0.4)
@@ -337,7 +380,7 @@ def _audit_dwgs_headless(dwg_paths: list[Path]) -> dict[str, list[dict[str, Any]
       (progn
         (setq _pins (append _p2 _p8 _p4 _p1) _conn 0)
         (foreach _pp _pins
-          (setq _ws (ssget "C" (list (- (car _pp) 2.5) (- (cadr _pp) 2.5)) (list (+ (car _pp) 2.5) (+ (cadr _pp) 2.5)) '((0 . "LINE") (8 . "PWR_*,CTRL_*,SIG_*,SAFE_*"))))
+          (setq _ws (ssget "C" (list (- (car _pp) 2.5) (- (cadr _pp) 2.5)) (list (+ (car _pp) 2.5) (+ (cadr _pp) 2.5)) '((0 . "LINE") (8 . "{WIRE_LAYER_FILTER}"))))
           (setq _hit nil)
           (if _ws (progn (setq _wk 0) (while (< _wk (sslength _ws))
             (setq _wd2 (entget (ssname _ws _wk)) _ep1 (cdr (assoc 10 _wd2)) _ep2 (cdr (assoc 11 _wd2)))
@@ -374,6 +417,7 @@ _QUIT _Y
         mpe_pins: list[tuple[str, str, float | None, float | None]] = []
         sheet_arrows: list[tuple[str, str, str, float, float]] = []
         has_paper_tb = False
+        has_wdm = False
 
         for ln in lines:
             parts = ln.split("|")
@@ -401,8 +445,10 @@ _QUIT _Y
                         "DWG_NO": dno,
                         "SHEET": f"{sh} OF {shmax}",
                     })
-            elif kind == "WDM" and len(parts) >= 3:
+            elif kind == "WDM" and len(parts) >= 5:
                 sh_val = parts[2].strip()
+                has_wdm = True
+                findings["standard_mismatches"] += wdm_differences(std, dp.name, sh_val, parts[3].strip(), parts[4].strip())
                 if idx0 >= 1 and sh_val == "01":
                     findings["unupdated_titleblocks"].append({
                         "dwg": dp.name,
@@ -436,6 +482,9 @@ _QUIT _Y
                     })
             elif kind == "SYM" and len(parts) >= 3:
                 bn, tg = parts[1].strip(), parts[2].strip()
+                tag_issue = acade_standard.tag_error(std, tg)
+                if tag_issue:
+                    findings["standard_mismatches"].append({"dwg": dp.name, "block": bn, "tag": tg, "issue": tag_issue})
                 tg_alpha = tg.upper().lstrip("-=+0123456789")
                 if bn in ("VCR1", "HCR1") and tg_alpha[:1] in ("U", "G", "A"):
                     findings["family_block_misuse_dwg"].append({"dwg": dp.name, "block": bn, "tag": tg})
@@ -462,6 +511,8 @@ _QUIT _Y
                         "issue": f"Panel footprint '{ptg}' placed on wrong layer '{la}' (must be PNL_FOOTPRINT)",
                     })
 
+        if not has_wdm:
+            findings["standard_mismatches"].append({"dwg": dp.name, "issue": "WD_M block not found; its settings cannot be checked"})
         if not has_paper_tb:
             findings["modelspace_titleblock_violations"].append({
                 "dwg": dp.name,
@@ -517,6 +568,14 @@ _QUIT _Y
     scr_path.unlink(missing_ok=True)
     out_path.unlink(missing_ok=True)
     return findings
+
+
+def _project_wdp(project_dir: Path) -> Path | None:
+    """The project's .wdp, in the same search order as _discover_dwg_paths."""
+    pdir = project_dir.resolve()
+    sub = pdir / "01_Drawings"
+    target = sub if sub.exists() else pdir
+    return next(iter(list(pdir.glob("*.wdp")) + list(target.glob("*.wdp"))), None)
 
 
 def _discover_dwg_paths(project_dir: Path | None) -> list[Path]:
@@ -756,7 +815,17 @@ $conn.Close()
             "dwgs_found": [p.name for p in dwg_paths],
         }
 
-    dwg_findings = _audit_dwgs_headless(dwg_paths)
+    # acade_project.json lives next to the .wdp. An invalid one stops the audit (StandardError is reported by the caller).
+    wdp = _project_wdp(project_dir) if project_dir else None
+    try:
+        std, project_cfg = acade_standard.load_project(wdp.parent if wdp else (project_dir or Path(".")), STANDARD)
+    except acade_standard.StandardError as exc:
+        return {"mdb": str(mdb_path.resolve()), "passed": False, "error": f"FAIL-CLOSED: {exc}"}
+
+    dwg_findings = _audit_dwgs_headless(dwg_paths, std)
+    differences = project_differences(std, project_cfg, wdp, [p.name for p in dwg_paths]) + dwg_findings["standard_mismatches"]
+    # A legacy project (no acade_project.json) is only told about the differences; it is never converted automatically.
+    standard_mismatches = differences if project_cfg else []
     dwgs_inspected = len(dwg_paths) - len(dwg_findings["dwg_not_inspected"])
 
     fam_misuse = list(raw.get("family_block_misuse") or [])
@@ -811,9 +880,11 @@ $conn.Close()
         "dwg_not_inspected",
         "motor_pe_violations",
         "placeholder_blocks",
+        "standard_mismatches",
     )
 
     counts = {
+        "standard_mismatches": len(standard_mismatches),
         "comp_total": int(raw["comp_total"]),
         "dwgs_expected": expected_sheets or len(dwg_paths),
         "dwgs_inspected": dwgs_inspected,
@@ -844,8 +915,12 @@ $conn.Close()
         "mdb": str(mdb_path.resolve()),
         "tables_present": raw["tables_present"],
         "passed": passed,
+        "standard": f"{std['standard_id']} {std['version']}",
+        "project_standard": "configured" if project_cfg else "legacy",
+        "legacy_standard_differences": [] if project_cfg else differences[:20],
         "counts": counts,
         "samples": {
+            "standard_mismatches": standard_mismatches[:10],
             "missing_catalog": raw["missing_catalog"][:10],
             "duplicate_tags": raw["duplicate_tags"][:10],
             "orphaned_child_contacts": raw["orphaned_child_contacts"][:10],

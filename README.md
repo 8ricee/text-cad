@@ -5,7 +5,7 @@ Unified repository for **AutoCAD Electrical (ACADE)**, **Autodesk Inventor**, **
 ## Repository Structure
 
 - `skills/` — 15 CAD, Inventor, Manufacturing, and Robotics engineering skills:
-  - `autocad-electrical/` — Native ACADE 2027 standards, `TEMPLATE_IEC_A3.dwt`, `TEMPLATE_PROJECT.wdp`, `.rgf`, ODBC `.mdb` seeder, Scratch DB Gatekeeper, and TIA Portal sync.
+  - `autocad-electrical/` — Native ACADE 2027 standards (single source: `standards/acade_standard.json`; deploy together with `mcp_servers/`), `TEMPLATE_IEC_A3.dwt`, `TEMPLATE_PROJECT.wdp`, `.rgf`, ODBC `.mdb` seeder, Scratch DB Gatekeeper, and TIA Portal sync.
   - `autodesk-inventor-engineering/` — Inventor Professional 2027 `.NET 10` API & iLogic workflow (Master Skeleton, Sheet Metal, Weldment, Flat Pattern DXF).
   - `cad-project-naming/` — Strict ASCII semantic naming and folder standards for AutoCAD & Inventor.
   - `cad/`, `dxf/`, `engineering-drawing/`, `step-parts/` — Parametric CAD, 2D DXF generation, ISO engineering drawings, and standard parts lookup.

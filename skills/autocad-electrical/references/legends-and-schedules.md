@@ -9,7 +9,7 @@ Tài liệu chuẩn hóa **cấu trúc cột**, **vị trí đặt trên trang g
 ## PHẦN A: 6 BẢNG & CHÚ THÍCH TRÊN SƠ ĐỒ NGUYÊN LÝ (SCHEMATIC 2D)
 
 ### 1. Bảng Ký hiệu Thiết bị (`Symbols Legend`)
-- **Trang đặt:** `02_legend_and_abbreviations.dwg` (Nửa bên trái của bản vẽ).
+- **Trang đặt:** `02_[ProjectCode]-EL-SCH-LegendAndAbbreviations.dwg` (Nửa bên trái của bản vẽ).
 - **Cỡ chữ:** Tiêu đề bảng `3.5 mm`, tiêu đề cột `2.5 mm`, nội dung `2.0–2.5 mm`.
 - **Cấu trúc cột chuẩn:**
   | Cột | Tên cột (Song ngữ EN / VI) | Nội dung mẫu |
@@ -24,7 +24,7 @@ Tài liệu chuẩn hóa **cấu trúc cột**, **vị trí đặt trên trang g
   2. Chèn block tương ứng từ **Icon Menu** vào cột `SYMBOL` và **xóa/ẩn giá trị `TAG1`** (hoặc chuyển thành block tĩnh chỉ trên trang Legend để không bị tính lặp vào BOM).
 
 ### 2. Bảng Chữ viết tắt (`Abbreviations Table`) & Bảng Quy ước Màu dây (`Wire Color Legend`)
-- **Trang đặt:** `02_legend_and_abbreviations.dwg` (Nửa bên phải của bản vẽ).
+- **Trang đặt:** `02_[ProjectCode]-EL-SCH-LegendAndAbbreviations.dwg` (Nửa bên phải của bản vẽ).
 - **Cấu trúc Bảng Chữ viết tắt (nạp từ [templates/abbreviations_bilingual.csv](../templates/abbreviations_bilingual.csv) qua lệnh `TABLE` → *From a data link*):**
   - Cột: `ABBR | ENGLISH FULL NAME | NGHĨA TIẾNG VIỆT | APPLICATION / GHI CHÚ`
   - Bao gồm đầy đủ: `ACB, MCCB, MCB, RCCB, RCBO, MPCB, OLR, VFD, SPD, MFM, CT, VT, APFC, ATS, PLC, HMI, DI, DO, AI, AO, PELV, FACP, DOL, E-STOP, NO, NC`.
@@ -50,7 +50,7 @@ Tài liệu chuẩn hóa **cấu trúc cột**, **vị trí đặt trên trang g
     ```
 
 ### 5. Bảng Trạng thái Chuyển mạch (`Selector Switch Truth Table / Cam Chart`)
-- **Vị trí đặt:** Đặt ngay cạnh hoặc phía dưới ký hiệu công tắc xoay (`MAN - OFF - AUTO`, công tắc chuyển mạch Volt `VS`, Ampe `AS`) trên trang `05_control_schematic.dwg`.
+- **Vị trí đặt:** Đặt ngay cạnh hoặc phía dưới ký hiệu công tắc xoay (`MAN - OFF - AUTO`, công tắc chuyển mạch Volt `VS`, Ampe `AS`) trên trang `05_[ProjectCode]-EL-SCH-ControlSchematic.dwg`.
 - **Cấu trúc bảng (`X` = Đóng / Closed, `-` = Mở / Open):**
   | CONTACT / TIẾP ĐIỂM | `TERM` | `MAN (1)` | `OFF (0)` | `AUTO (2)` |
   | :---: | :---: | :---: | :---: | :---: |
@@ -66,10 +66,10 @@ Tài liệu chuẩn hóa **cấu trúc cột**, **vị trí đặt trên trang g
 
 ---
 
-## PHẦN B: 6 BẢNG & CHÚ THÍCH TRÊN BẢN VẼ TỦ & GIA CÔNG ĐỒNG (`07_panel_layout` & `08_busbar`)
+## PHẦN B: 6 BẢNG & CHÚ THÍCH TRÊN BẢN VẼ TỦ & GIA CÔNG ĐỒNG (`07_[ProjectCode]-EL-LAY-PanelLayout` & `08_busbar`)
 
 ### 7. Bảng Vật tư Tủ / Bảng Balloon (`Panel BOM / Balloon Schedule`)
-- **Trang đặt:** Góc trên bên phải (phía dưới Revision Block) của trang `07_panel_layout.dwg`.
+- **Trang đặt:** Góc trên bên phải (phía dưới Revision Block) của trang `07_[ProjectCode]-EL-LAY-PanelLayout.dwg`.
 - **Cấu trúc cột chuẩn (lưu trong file mẫu [templates/panel_bom_bilingual.set](../templates/panel_bom_bilingual.set)):**
   | `ITEM` | `TAG` | `DESCRIPTION (EN)` | `MÔ TẢ (VI)` | `MFG` | `CAT` | `QTY` | `LOC` |
   | :---: | :---: | :--- | :--- | :---: | :--- | :---: | :---: |
@@ -78,7 +78,7 @@ Tài liệu chuẩn hóa **cấu trúc cột**, **vị trí đặt trên trang g
   - Mở *Reports tab → Panel → Reports* → chọn `Bill of Materials` → bấm **`Format`** (`AEFORMATFILE`) nạp file [templates/panel_bom_bilingual.set](../templates/panel_bom_bilingual.set) → bấm **`Put on Drawing`**. Số thứ tự `ITEM` trong bảng sẽ tự động đồng bộ 100% với số `Balloon` (`AEBALLOON`) gắn trên hình chiếu thiết bị.
 
 ### 8. Bảng Biển tên & Nhãn Khắc Laser (`Nameplate Schedule`)
-- **Trang đặt:** Đặt ở góc dưới bên trái trang `07_panel_layout.dwg` (hoặc xuất kèm file [templates/nameplate_schedule.csv](../templates/nameplate_schedule.csv) gửi xưởng khắc Laser).
+- **Trang đặt:** Đặt ở góc dưới bên trái trang `07_[ProjectCode]-EL-LAY-PanelLayout.dwg` (hoặc xuất kèm file [templates/nameplate_schedule.csv](../templates/nameplate_schedule.csv) gửi xưởng khắc Laser).
 - **Cấu trúc cột chuẩn:**
   | `NP NO.` | `TAG` | `LOC` | `LINE 1 (ENGLISH)` | `LINE 2 (TIẾNG VIỆT)` | `SIZE (W×H mm)` | `COLOR (BG / TEXT)` | `FONT HEIGHT` | `QTY` |
   | :---: | :---: | :---: | :--- | :--- | :---: | :---: | :---: | :---: |
@@ -88,7 +88,7 @@ Tài liệu chuẩn hóa **cấu trúc cột**, **vị trí đặt trên trang g
 - **Cách trích xuất:** Mở *Reports tab → Panel → Reports* → chọn `Nameplate` (lọc theo `LOC = +DOOR` và `+MAIN_PNL`), xuất ra CSV theo mẫu [templates/nameplate_schedule.csv](../templates/nameplate_schedule.csv) và đặt lên bản vẽ bằng `Put on Drawing`.
 
 ### 9. Chú thích Mặt Cánh Tủ & Khoét Lỗ (`Door Cutout & Indicator Legend`)
-- **Vị trí đặt:** Đặt ngay dưới hình chiếu **Mặt cánh tủ (`FRONT DOOR VIEW`)** và hình chiếu **Khoét lỗ cánh tủ (`DOOR CUTOUT VIEW`)** trên trang `07_panel_layout.dwg`.
+- **Vị trí đặt:** Đặt ngay dưới hình chiếu **Mặt cánh tủ (`FRONT DOOR VIEW`)** và hình chiếu **Khoét lỗ cánh tủ (`DOOR CUTOUT VIEW`)** trên trang `07_[ProjectCode]-EL-LAY-PanelLayout.dwg`.
 - **Nội dung bắt buộc:**
   1. **Kích thước khoét lỗ chuẩn (`Cutout Dimensions`):**
      - Đèn báo, nút nhấn, công tắc xoay chuẩn Ø22: Khoét lỗ **`Ø22.5 +0.4/-0.0 mm`** có rãnh chống xoay `3.2 × 24.1 mm`, khoảng cách tâm ngang tối thiểu `50–60 mm`, tâm dọc `60–70 mm`.
@@ -103,7 +103,7 @@ Tài liệu chuẩn hóa **cấu trúc cột**, **vị trí đặt trên trang g
      - `WHITE / BLUE (Trắng / Xanh dương)`: Có nguồn điều khiển / Xóa lỗi (`CONTROL POWER ON / RESET`).
 
 ### 10. Bảng Thông số Kỹ thuật Vỏ Tủ (`Enclosure Data Block`)
-- **Vị trí đặt:** Đặt ngay phía trên Khung tên (`Title Block`) của trang `07_panel_layout.dwg`.
+- **Vị trí đặt:** Đặt ngay phía trên Khung tên (`Title Block`) của trang `07_[ProjectCode]-EL-LAY-PanelLayout.dwg`.
 - **Cấu trúc khung thông số chuẩn (Song ngữ EN / VI):**
   | THÔNG SỐ / PARAMETER | GIÁ TRỊ TIÊU CHUẨN / SPECIFICATION |
   | :--- | :--- |
@@ -115,7 +115,7 @@ Tài liệu chuẩn hóa **cấu trúc cột**, **vị trí đặt trên trang g
   | `ESTIMATED WEIGHT / KHỐI LƯỢNG DỰ KIẾN` | VD: `~ 185 kg` (Có 4 tai cẩu `M12/M16 Lifting Eyebolts` trên nóc tủ) |
 
 ### 11. Bảng Cắt & Gia công Thanh cái + Phụ kiện (`Busbar Cut List & Fastener Schedule`)
-- **Trang đặt:** Đặt ở góc phải trên trang `08_busbar_fabrication.dwg`.
+- **Trang đặt:** Đặt ở góc phải trên trang `08_[ProjectCode]-EL-DET-BusbarFabrication.dwg`.
 - **Bảng 11A – Danh mục Cắt & Gia công Thanh cái đồng (`Busbar Cut List`):**
   | `MARK` | `PHASE` | `SPEC (W×T mm)` | `MATERIAL` | `DEVELOPED LENGTH (mm)` | `HOLES (QTY × Ø)` | `BENDS` | `SLEEVE / INSULATION` | `QTY` |
   | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -128,7 +128,7 @@ Tài liệu chuẩn hóa **cấu trúc cột**, **vị trí đặt trên trang g
   | `HW-03` | `PROTECTIVE SHROUD / TẤM CHE AN TOÀN IP2X` | `Polycarbonate T=3mm` | `Clear PC` | — | `1` |
 
 ### 12. Ghi chú Kỹ thuật Chung Bản vẽ Tủ & Gia công (`General Panel & Fabrication Notes`)
-- **Vị trí đặt:** Đặt ngay trên `Enclosure Data Block` ở góc dưới bên phải trang `07_panel_layout.dwg` và `08_busbar_fabrication.dwg`.
+- **Vị trí đặt:** Đặt ngay trên `Enclosure Data Block` ở góc dưới bên phải trang `07_[ProjectCode]-EL-LAY-PanelLayout.dwg` và `08_[ProjectCode]-EL-DET-BusbarFabrication.dwg`.
 - **Mẫu 6 dòng Ghi chú Song ngữ Chuẩn (truyền vào `notes=[...]` hoặc khung Text chuẩn):**
   1. `ALL DIMENSIONS ARE IN MILLIMETERS (TẤT CẢ KÍCH THƯỚC ĐO BẰNG MM).`
   2. `GENERAL FABRICATION TOLERANCE PER ISO 2768-m (DUNG SAI GIA CÔNG CHUNG THEO ISO 2768-m).`
@@ -148,8 +148,8 @@ Tài liệu chuẩn hóa **cấu trúc cột**, **vị trí đặt trên trang g
 | **Kiểm tra thiếu mã vật tư** | *Reports tab → Schematic → Reports* (`AESCHEMATICREPORT`) | `Missing Catalog Data` | Kiểm tra đạt `0 missing` trước khi xuất BOM |
 | **Bảng Vật tư Tủ / Balloon (`Panel BOM`)** | *Reports tab → Panel → Reports* | `Bill of Materials` | Nạp `templates/panel_bom_bilingual.set` qua `Report Format Setup` (`AEFORMATFILE`) → `Put on Drawing` |
 | **Bảng Biển tên (`Nameplate Schedule`)** | *Reports tab → Panel → Reports* | `Nameplate` | Xuất CSV theo `templates/nameplate_schedule.csv` + `Put on Drawing` |
-| **Bảng Đấu nối Cầu đấu (`Terminal Plan`)** | *Panel tab → Terminal Footprints → Editor* (`AETSE`) | `Terminal Plan` / `Terminal Numbers` | `Insert` (Tabular Terminal Strip) trên trang `09_terminal_and_cable_list.dwg` |
+| **Bảng Đấu nối Cầu đấu (`Terminal Plan`)** | *Panel tab → Terminal Footprints → Editor* (`AETSE`) | `Terminal Plan` / `Terminal Numbers` | `Insert` (Tabular Terminal Strip) trên trang `09_[ProjectCode]-EL-WIR-TerminalAndCableList.dwg` |
 | **Danh sách Dây đấu nối (`Wire List`)** | *Reports tab → Schematic → Reports* (`AESCHEMATICREPORT`) | `From/To` (Lọc theo `+MAIN_PNL` / `+DOOR`) | `Put on Drawing` hoặc xuất `.xlsx` (hiện đủ `Color` + `Size`) |
-| **Danh sách Cáp hiện trường (`Cable List`)** | *Reports tab → Schematic → Reports* (`AESCHEMATICREPORT`) | `Cable Summary` / `Cable From/To` | `Put on Drawing` trên trang `09_terminal_and_cable_list.dwg` |
+| **Danh sách Cáp hiện trường (`Cable List`)** | *Reports tab → Schematic → Reports* (`AESCHEMATICREPORT`) | `Cable Summary` / `Cable From/To` | `Put on Drawing` trên trang `09_[ProjectCode]-EL-WIR-TerminalAndCableList.dwg` |
 | **Xuất hàng loạt mọi báo cáo** | *Reports tab → Schematic → Automatic Reports* | Nhóm báo cáo `.rgf` | Tự động cập nhật/xuất toàn bộ báo cáo 1 lượt |
 | **Bảng Tiếp điểm dưới cuộn dây** | *Project Properties → Cross-References → Graphical Format* | `Component Cross-Reference` (`AEXREF`) | Tự động cập nhật qua *Project-Wide Update/Retag* (`AEPROJUPDATE`) |

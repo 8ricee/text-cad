@@ -206,7 +206,7 @@ class PlcTests(unittest.TestCase):
 class TitleBlockTests(unittest.TestCase):
     def test_names_and_ratings_are_never_made_up(self):
         for descs in ({}, {f"LINE{i}": f for i, f in enumerate(M.TITLEBLOCK_FIELDS, start=1)}):
-            values = M._build_titleblock_attr_map(descs, Path("C:/Demo/01.dwg"), 1, 2)
+            values = M._build_titleblock_attr_map(descs, Path("C:/Demo/01.dwg"), "01", 2)
             for field in M.TITLEBLOCK_FIELDS[1:]:
                 self.assertEqual(values[field], "", field)
             self.assertEqual(values["PROJECT_NAME"], "Demo")
@@ -214,7 +214,7 @@ class TitleBlockTests(unittest.TestCase):
 
     def test_project_values_are_kept(self):
         descs = {f"LINE{i}": f"value {i}" for i in range(1, 11)}
-        self.assertEqual(M._build_titleblock_attr_map(descs, Path("C:/Demo/01.dwg"), 1, 2)["CHECKED_BY"], "value 6")
+        self.assertEqual(M._build_titleblock_attr_map(descs, Path("C:/Demo/01.dwg"), "01", 2)["CHECKED_BY"], "value 6")
         self.assertEqual(M._titleblock_warnings(descs), [])
 
     def test_existing_title_block_is_kept_without_a_project_file(self):
@@ -225,7 +225,7 @@ class TitleBlockTests(unittest.TestCase):
             res = M.tool_acade_run_reports_and_retag({"sheet_paths": [str(Path(tmp) / "sub" / "01.dwg")]})
         sheet = next(c for c in calls if "_tbmap" in c)
         self.assertNotIn('(cons "DESIGNED_BY"', sheet)
-        self.assertIn("No .wdp project data", res["warnings"][0])
+        self.assertIn("No .wdp project data", " ".join(res["warnings"]))
 
 
 if __name__ == "__main__":
