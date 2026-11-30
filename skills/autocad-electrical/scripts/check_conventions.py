@@ -179,7 +179,7 @@ def check_default_macros(rep: Report, cat_rows: list[dict[str, str]]) -> None:
         rep.warn("mcp", f"{mcp} not found; default macro check skipped")
         return
     src = mcp.read_text(encoding="utf-8")
-    m = re.search(r'elif ctype == "DOL_3P":\n\s*_check_overload_range\(str\(args\.get\("mpcb_cat", "([^"]+)"\)\), str\(args\.get\("motor_cat", "([^"]+)"\)\)\)', src)
+    m = re.search(r'elif ctype == "DOL_3P":\n(?:[^\n]*\n){0,4}?\s*_check_overload_range\(str\(args\.get\("mpcb_cat", "([^"]+)"\)\), str\(args\.get\("motor_cat", "([^"]+)"\)\)\)', src)
     if not m:
         rep.err("mcp DOL_3P", "DOL_3P does not call _check_overload_range with default MPCB/motor")
         return
