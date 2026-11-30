@@ -1,5 +1,18 @@
 # Changelog — `autocad-electrical`
 
+## Unreleased — Phase 1: no assumed design data / Giai đoạn 1: không tự điền dữ liệu thiết kế (2026-12-01)
+Unit-tested only, not run in ACADE. **Breaking:** calls that relied on defaults are now refused. / Mới có test giả lập, chưa chạy trên ACADE. Lệnh dựa vào giá trị mặc định sẽ bị từ chối.
+- **New `scripts/design_checks.py`:** used by direct tool calls, `acade_execute_plan` (including `dry_run`), the demo and `check_conventions.py`.
+- **PLC parts / Mã thiết bị PLC:** parents need `MFG` + `CAT` that match the catalog and the tag family. Before, any push button or switch without `CAT` became the E-stop `3SU1150-1HB20-1CG0`, and sensors and valves got part numbers that are not in the catalog. Children carry no `CAT`. The CSV template and `sync_tia_tags.py` have `MFG`/`CAT` columns; `-S11`, `-S12`, `-B1` and `-Y1` are empty until real parts are chosen.
+- **Safety inputs / Kênh an toàn:** `acade_build_plc_from_csv` wired F-DI channels to the common +24VDC rail instead of the VS0/VS1 test pulses. Fail-safe modules, `SAFE_*` wires and VS pulses are now refused. **Check drawings made with this tool before this change. / Cần kiểm tra lại các bản vẽ đã tạo bằng tool này.**
+- **`slot_filter`:** matches SLOT values only. It also matched list positions, so "3" could also select the fail-safe module in slot 4.
+- **PLC terminals / Cầu đấu PLC:** `terminal_cat` is required and must use block `HT0001`. Before, `ht0001` was given the fuse terminal `3004100` (`HT1001`).
+- **Power circuits / Mạch động lực:** no default motor, protection, VFD, PSU or terminal. Wire and cable sizes must be given with their source; the macros still draw only 2.5 mm² and refuse other sizes. `MFG` comes from the catalog instead of always `SIEMENS`.
+- **VFD input / Đầu vào VFD:** `VFD_3P` checks the protection against the datasheet input current and maximum protection. `acade_select_devices` only chooses 3- or 4-pole protection and sizes the cable for the device it chose (before: 1.25 × VFD output current).
+- **Title block / Khung tên:** no made-up names, revision, finish or ratings. Missing values stay empty and are reported; without a `.wdp`, the tool fills no project fields.
+- **Demo:** checks all design data before creating files and stops on missing values. Removed unreachable `STAR_DELTA_3P` code; the circuit is still locked.
+- **`check_conventions.py`:** checks PLC parts and safety inputs, and fails if the server contains catalog part numbers (except the two parts of the safety macro).
+
 ## Unreleased — 2026-12-01 (live test on ACADE 2027 / Thử thật trên ACADE 2027)
 - **`acade_execute_plan` rollback:** ACADE sets its own UNDO marks while drawing, so one `UNDO Back` left 11 objects on the sheet while the tool reported success. It now repeats `Back` until `UNDOMARKS` is back to its pre-plan value, and reports `rolled_back_current_sheet=false` otherwise. / Hoàn tác lặp `Back` tới đúng số `UNDOMARKS` trước kế hoạch; chưa về đúng thì báo `false`.
 - **Wire cutting / Cắt dây:** pins are matched with `X?TERM##`; `X?TERM*` also matched `X2TERMDESC01` and left a 0.5 mm gap at the top pin of `VT0001`. The pattern is also changed in `acade_electrical_audit.py` (the Gatekeeper then ran on 2/2 sheets of a test project). Sheets drawn earlier keep the gap. / Bản vẽ cũ vẫn còn khe hở.

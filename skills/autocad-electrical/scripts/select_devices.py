@@ -104,10 +104,10 @@ def pick_vfd(catalog: list[dict[str, str]], i_n: float, power_kw: float | None) 
 
 
 def pick_protection_at_least(catalog: list[dict[str, str]], amps_min: float) -> dict[str, str] | None:
-    """Smallest MPCB (by Ir_max) or MCB/MCCB (by RATING2) whose rating is >= amps_min."""
+    """Smallest 3- or 4-pole MPCB (by Ir_max) or MCB/MCCB (by RATING2) whose rating is >= amps_min."""
     best, best_a = None, 1e9
     for r in catalog:
-        if r.get("FAMILY") != "Q":
+        if r.get("FAMILY") != "Q" or r.get("RATING3", "").upper() not in ("3P", "4P"):
             continue
         rng = r.get("IR_RANGE_A", "")
         a = float(rng.split("-", 1)[1]) if "-" in rng else _amps(r.get("RATING2", ""))
@@ -183,8 +183,12 @@ def select_motor_feeder(motor_cat: str | None = None, power_kw: float | None = N
             res["input_protection"] = _part(prot) if prot else None
             notes.append(f"Input protection sized >= 1.25 x VFD rated current ({need:.1f} A); confirm against the VFD datasheet input current.")
             if not prot:
-                errors.append(f"No catalog protective device rated >= {need:.1f} A.")
-            i_protect = need
+                errors.append(f"No catalog 3-phase protective device rated >= {need:.1f} A.")
+                i_protect = need
+            else:
+                # The cable must suit the device actually chosen, not the smaller calculated minimum.
+                rng = prot.get("IR_RANGE_A", "")
+                i_protect = float(rng.split("-", 1)[1]) if "-" in rng else (_amps(prot.get("RATING2", "")) or need)
     else:
         raise ValueError("starter must be DOL or VFD")
 

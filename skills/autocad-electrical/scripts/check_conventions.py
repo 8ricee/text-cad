@@ -10,7 +10,8 @@ Runs on any OS without AutoCAD. Reads the ```conventions block in SKILL.md and c
                  no neutral-only colours on signal wires, SPARE ratio per module
   - nameplates : valid tags
   - Gatekeeper : TITLEBLOCK_ZONE / FRAME_ZONE constants equal §0
-  - Default macros: MPCB setting range in the MCP DOL_3P default contains the default motor In
+  - PLC parts  : MFG/CAT, child blocks and safety inputs (same checks as acade_build_plc_from_csv)
+  - MCP server : no hard-coded catalog part numbers (except the two parts of the safety macro)
   - Command names: no retired/incorrect AE* command names (references/acade-command-reference.md)
 
 Exit 0 = no errors (warnings allowed), 1 = errors.
@@ -25,6 +26,8 @@ import re
 import sys
 from collections import defaultdict
 from pathlib import Path
+
+import design_checks
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
 TPL = SKILL_DIR / "templates"
@@ -47,11 +50,6 @@ def load_conventions(skill_md: Path) -> dict[str, str]:
 def read_csv(path: Path) -> list[dict[str, str]]:
     with path.open("r", encoding="utf-8-sig", newline="") as f:
         return [{k: (v or "").strip() for k, v in r.items()} for r in csv.DictReader(f)]
-
-
-def parse_amps(val: str) -> float | None:
-    m = re.search(r"(\d+(?:\.\d+)?)\s*A\b", val or "", re.I)
-    return float(m.group(1)) if m else None
 
 
 def zone(val: str) -> tuple[float, ...]:
@@ -173,25 +171,30 @@ def check_gatekeeper(rep: Report, conv: dict[str, str]) -> None:
             rep.err("acade_electrical_audit.py", f"{key} = {got}, but §0 {key} = {conv[key]}")
 
 
-def check_default_macros(rep: Report, cat_rows: list[dict[str, str]]) -> None:
+# The safety macro is built for exactly these two parts; every other part must come from the caller or the CSV.
+FIXED_MACRO_PARTS = {"3SU1150-1HB20-1CG0", "3SK1111-1AB30"}
+
+
+def check_no_default_parts(rep: Report, cat_rows: list[dict[str, str]]) -> None:
+    """The MCP server must not contain part numbers that a circuit could silently fall back to."""
     mcp = SKILL_DIR.parent.parent / "mcp_servers" / "autocad_mcp_server.py"
     if not mcp.exists():
-        rep.warn("mcp", f"{mcp} not found; default macro check skipped")
+        rep.warn("mcp", f"{mcp} not found; default part check skipped")
         return
-    src = mcp.read_text(encoding="utf-8")
-    m = re.search(r'elif ctype == "DOL_3P":\n(?:[^\n]*\n){0,4}?\s*_check_overload_range\(str\(args\.get\("mpcb_cat", "([^"]+)"\)\), str\(args\.get\("motor_cat", "([^"]+)"\)\)\)', src)
-    if not m:
-        rep.err("mcp DOL_3P", "DOL_3P does not call _check_overload_range with default MPCB/motor")
-        return
-    by_cat = {r["CAT"].upper(): r for r in cat_rows}
-    mp, mo = by_cat.get(m.group(1).upper()), by_cat.get(m.group(2).upper())
-    if not mp or not mo:
-        rep.err("mcp DOL_3P", f"default {m.group(1)} / {m.group(2)} missing from catalog")
-        return
-    lo, hi = (float(v) for v in mp["IR_RANGE_A"].split("-"))
-    i_n = parse_amps(mo["RATING2"])
-    if i_n is None or not (lo <= i_n <= hi):
-        rep.err("mcp DOL_3P", f"default MPCB {mp['CAT']} {lo:g}-{hi:g} A does not cover motor {mo['CAT']} In={i_n} A")
+    known = {r["CAT"].upper() for r in cat_rows} - FIXED_MACRO_PARTS
+    for node in ast.walk(ast.parse(mcp.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.strip().upper() in known:
+            rep.err(f"{mcp.name}:{node.lineno}", f"hard-coded part number {node.value} (parts must come from the caller, the CSV or device selection)")
+
+
+def check_plc_parts(rep: Report, plc_rows: list[dict[str, str]], cat_rows: list[dict[str, str]], name: str) -> None:
+    """Same checks as acade_build_plc_from_csv. Open data and safety inputs are warnings here; the tool refuses to draw them."""
+    for idx, kind, msg in design_checks.plc_row_issues(plc_rows, cat_rows):
+        where = f"{name}:{idx + 2}"
+        if kind == "invalid":
+            rep.err(where, msg)
+        else:
+            rep.warn(where, f"{msg} (acade_build_plc_from_csv will refuse this slot)")
 
 
 RETIRED_COMMANDS = (
@@ -229,10 +232,12 @@ def main() -> None:
     cat_rows = read_csv(args.catalog)
     check_wdp(rep, conv, args.wdp)
     check_catalog(rep, cat_rows, read_csv(args.footprints))
-    check_plc(rep, conv, read_csv(args.plc_csv), cat_rows, args.plc_csv.name)
+    plc_rows = read_csv(args.plc_csv)
+    check_plc(rep, conv, plc_rows, cat_rows, args.plc_csv.name)
+    check_plc_parts(rep, plc_rows, cat_rows, args.plc_csv.name)
     check_nameplates(rep, read_csv(args.nameplates))
     check_gatekeeper(rep, conv)
-    check_default_macros(rep, cat_rows)
+    check_no_default_parts(rep, cat_rows)
     check_command_names(rep)
 
     for w in rep.warnings:

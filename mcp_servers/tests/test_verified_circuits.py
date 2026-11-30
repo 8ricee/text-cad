@@ -12,6 +12,9 @@ sys.modules.setdefault("pipe_client", types.SimpleNamespace(launch_on_desktop=No
 import acade_layout as L  # noqa: E402
 import autocad_mcp_server as M  # noqa: E402
 
+sys.path.insert(0, str(HERE))
+import sample_data as X  # noqa: E402
+
 BUSES = "\n".join(
     f"OBJ|LINE|{lyr}||||42|{y}|395|{y}"
     for lyr, y in (("PWR_L1_BN_2.5", 272), ("PWR_L2_BK_2.5", 265), ("PWR_L3_GY_2.5", 258), ("PWR_N_BU_2.5", 251), ("PWR_PE_GNYE_2.5", 244))
@@ -34,7 +37,7 @@ class VerifiedCircuitTests(unittest.TestCase):
     def test_dol_auto_place_field_interface_and_pending_parent(self):
         cap = Capture("DWG|04.dwg\n" + BUSES)
         cap.install()
-        res = M.tool_acade_insert_verified_circuit({"circuit_type": "DOL_3P", "motor_cat": "1LE1001-1BB22", "motor_tag": "-M3"})
+        res = M.tool_acade_insert_verified_circuit({**X.DOL, "motor_tag": "-M3"})
         self.assertTrue(res["auto_placed"])
         self.assertEqual(res["origin_x"], 68.0)
         # Pin attributes only: "X2TERM*" also matched X2TERMDESC01 and left a 0.5 mm gap at VT0001.
@@ -53,21 +56,21 @@ class VerifiedCircuitTests(unittest.TestCase):
     def test_parent_on_sheet_clears_pending(self):
         cap = Capture("DWG|04.dwg\n" + BUSES + "\nOBJ|INSERT|SYMS|VCR1|-K1||300|100|310|110")
         cap.install()
-        res = M.tool_acade_insert_verified_circuit({"circuit_type": "DOL_3P", "origin_x": 100})
+        res = M.tool_acade_insert_verified_circuit({**X.DOL, "origin_x": 100})
         self.assertFalse(res["auto_placed"])
         self.assertEqual(res["pending_parents"], [])
 
     def test_explicit_overlap_rejected(self):
         cap = Capture("DWG|04.dwg\n" + BUSES + "\nOBJ|INSERT|SYMS|VMO13|-M1||40|77|60|93")
         cap.install()
-        with self.assertRaises(ValueError):
-            M.tool_acade_insert_verified_circuit({"circuit_type": "VFD_3P", "origin_x": 45})
+        with self.assertRaisesRegex(ValueError, "overlaps existing content"):
+            M.tool_acade_insert_verified_circuit({**X.VFD, "origin_x": 45})
 
     def test_wrong_mpcb_rejected(self):
         cap = Capture("DWG|04.dwg\n" + BUSES)
         cap.install()
-        with self.assertRaises(ValueError):
-            M.tool_acade_insert_verified_circuit({"circuit_type": "DOL_3P", "motor_cat": "1LE1001-1BB22", "mpcb_cat": "3RV2021-4AA10"})
+        with self.assertRaisesRegex(ValueError, "Overload range mismatch"):
+            M.tool_acade_insert_verified_circuit({**X.DOL, "mpcb_cat": "3RV2021-4AA10"})
 
     def test_star_delta_still_locked(self):
         cap = Capture("DWG|04.dwg\n" + BUSES)

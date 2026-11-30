@@ -12,8 +12,10 @@ from pathlib import Path
 from unittest import mock
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))
+sys.path[:0] = [str(HERE), str(HERE.parent)]
 sys.modules.setdefault("pipe_client", types.SimpleNamespace(launch_on_desktop=None, pipe_available=None, pipe_call=None))
+
+import sample_data as X  # noqa: E402
 
 
 def load_fresh_server():
@@ -86,15 +88,17 @@ class GeneratedLispTests(unittest.TestCase):
                 "terminals": [{"point": [60, 100], "term": "1", "jumper_id": "J1"}], "auto_save": auto_save}))
 
     def test_circuit_macros_generate_balanced_lisp(self):
-        for ctype in ("BUS_3PH_N_PE", "DOL_3P", "VFD_3P", "PSU_24VDC_PELV", "SAFETY_3SK1_2CH"):
-            with self.subTest(ctype=ctype):
+        for base in (X.BUS, X.DOL, X.VFD, X.PSU, X.SAFETY):
+            with self.subTest(ctype=base["circuit_type"]):
                 self.check(self.capture(M.tool_acade_insert_verified_circuit, {
-                    "circuit_type": ctype, "origin_x": 100, "skip_layout_check": True}))
+                    **base, "origin_x": 100, "skip_layout_check": True}))
 
     def test_reports_and_plc_generate_balanced_lisp(self):
         self.check(self.capture(M.tool_acade_run_reports_and_retag, {}))
+        # The template's field devices have no part numbers yet, so only test the generated LISP here.
         csv_path = M.SKILL_ROOT / "templates" / "plc_io_import_template.csv"
-        self.check(self.capture(M.tool_acade_build_plc_from_csv, {"csv_path": str(csv_path)}))
+        with mock.patch.object(M, "_plc_errors", lambda args: []):
+            self.check(self.capture(M.tool_acade_build_plc_from_csv, {"csv_path": str(csv_path), "terminal_cat": "3044199"}))
 
     def test_components_are_only_renamed_on_request(self):
         arrows = self.capture(M.tool_acade_draw_smart_wires_and_arrows, {

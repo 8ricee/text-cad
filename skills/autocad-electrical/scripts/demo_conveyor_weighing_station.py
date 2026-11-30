@@ -398,7 +398,7 @@ def draw_iso_a3_frame_and_titleblock(
     put_text(layout, "TOL / DUNG SAI: ISO 2768-m", 293.5, 14.2, height=1.85, layer="DESC", max_width=54.0)
     draw_iso_projection_symbol(layout, 366.0, 15.5, h=3.6)
     put_text(layout, "STD: IEC 60617", 383.5, 14.2, height=1.8, layer="DESC", max_width=29.0)
-    put_text(layout, "DRAWN / VẼ: GAADZ ENG.", 236.5, 7.2, height=1.85, layer="DESC", max_width=53.0)
+    put_text(layout, "DRAWN / VẼ:", 236.5, 7.2, height=1.85, layer="DESC", max_width=53.0)
     put_text(layout, "CHECKED / DUYỆT: LEAD ENG.", 293.5, 7.2, height=1.85, layer="DESC", max_width=54.0)
     put_text(layout, "STATUS: RELEASED", 351.5, 7.2, height=1.8, layer="TAGS", max_width=29.0)
     put_text(layout, f"SHEET {sheet_no} OF {sheet_max}", 383.5, 7.2, height=2.0, layer="TAGS", max_width=29.0)
@@ -881,6 +881,18 @@ def execute_native_manifest(manifest: dict, mdb_path: Path | None = None) -> dic
         sys.path.insert(0, str(mcp_dir))
     import autocad_mcp_server as mcp
 
+    # Check all design data before any file is created. The demo manifest leaves engineering values open on purpose
+    # (wire sizes, VFD datasheet limits, field device parts): fill them in from real calculations and datasheets.
+    plc_args = {"csv_path": manifest["plc_io_csv"], "terminal_cat": manifest.get("plc_terminal_cat"),
+                "slot_filter": manifest.get("plc_slot_filter")}
+    problems = [
+        f"{cir['circuit_type']}: {msg}"
+        for cir in manifest.get("verified_circuits_sheet_04") or []
+        for msg in mcp._resolve_circuit_args(cir)[1]
+    ] + [f"PLC: {msg}" for msg in mcp._plc_errors(plc_args)]
+    if problems:
+        raise ValueError("Manifest not executed, design data missing or wrong:\n- " + "\n- ".join(problems))
+
     proj_dir = Path(manifest["project_init"]["project_dir"])
     init_res = mcp.tool_acade_project_init(manifest["project_init"])
 
@@ -904,7 +916,9 @@ def execute_native_manifest(manifest: dict, mdb_path: Path | None = None) -> dic
     plc_res = []
     for p_idx, p_fname in enumerate(plc_sheets):
         mcp.tool_autocad_open_or_new({"path": str(proj_dir / p_fname)})
-        plc_res.append(mcp.tool_acade_build_plc_from_csv({"csv_path": manifest["plc_io_csv"], "page_index": p_idx}))
+        plc_res.append(mcp.tool_acade_build_plc_from_csv({**plc_args, "page_index": p_idx}))
+        if not plc_res[-1].get("has_more_pages"):  # slot_filter can leave fewer pages than sheets
+            break
 
     # Pass 1: Rebuild Scratch DB (.mdb) BEFORE Panel Footprint Sync so [COMP] has all Sheet 05 & 06 components
     mcp._run_acade_lisp_checked('(command "_AEREBUILDDB")', ["c:wd_insym2"], auto_save=True)

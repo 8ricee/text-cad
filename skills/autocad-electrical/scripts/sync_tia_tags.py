@@ -158,6 +158,9 @@ def convert_tia_to_acade(in_csv: Path, out_csv: Path) -> int:
                 "WIRETYPE": wtype,
                 "LOC": loc_def,
                 "INST": "=PLC1",
+                # TIA has no part data: fill these in before acade_build_plc_from_csv (it refuses empty parents).
+                "MFG": "",
+                "CAT": "",
             }
         )
 
@@ -176,6 +179,8 @@ def convert_tia_to_acade(in_csv: Path, out_csv: Path) -> int:
         "WIRETYPE",
         "LOC",
         "INST",
+        "MFG",
+        "CAT",
     ]
     with out_csv.open("w", encoding="utf-8-sig", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)

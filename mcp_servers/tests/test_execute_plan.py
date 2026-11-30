@@ -5,10 +5,11 @@ import types
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent.parent)]
 sys.modules.setdefault("pipe_client", types.SimpleNamespace(launch_on_desktop=None, pipe_available=None, pipe_call=None))
 
 import autocad_mcp_server as M  # noqa: E402
+import sample_data as X  # noqa: E402
 
 
 class PlanTests(unittest.TestCase):
@@ -35,6 +36,8 @@ class PlanTests(unittest.TestCase):
             "drawing_in_project": self.in_project,
             "sheet_count": 2,
         }
+        self._orig_plc = M._plc_errors
+        M._plc_errors = lambda args: []  # io.csv does not exist; the CSV checks have their own tests
         self._orig = dict(M.HANDLERS)
 
         def fake(name, fail=False):
@@ -51,16 +54,17 @@ class PlanTests(unittest.TestCase):
 
     def tearDown(self):
         M._active_project_state = self._orig_state
+        M._plc_errors = self._orig_plc
         M.HANDLERS.clear()
         M.HANDLERS.update(self._orig)
 
     def plan(self):
         return [
             {"tool": "autocad_open_or_new", "args": {"path": "C:/p/04.dwg"}},
-            {"tool": "acade_insert_verified_circuit", "args": {"circuit_type": "DOL_3P", "motor_cat": "1LE1001-1BB22", "motor_tag": "-M1", "mpcb_tag": "-Q2"}},
-            {"tool": "acade_insert_verified_circuit", "args": {"circuit_type": "VFD_3P", "motor_tag": "-M2", "mpcb_tag": "-Q6"}},
+            {"tool": "acade_insert_verified_circuit", "args": {**X.DOL, "motor_tag": "-M1", "mpcb_tag": "-Q2"}},
+            {"tool": "acade_insert_verified_circuit", "args": {**X.VFD, "motor_tag": "-M2", "mpcb_tag": "-Q6"}},
             {"tool": "autocad_open_or_new", "args": {"path": "C:/p/06.dwg"}},
-            {"tool": "acade_build_plc_from_csv", "args": {"csv_path": "io.csv"}},
+            {"tool": "acade_build_plc_from_csv", "args": {"csv_path": "io.csv", "terminal_cat": "3044199"}},
         ]
 
     def test_validation_blocks_everything(self):

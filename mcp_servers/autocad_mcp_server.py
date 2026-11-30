@@ -75,6 +75,24 @@ def _parse_wdp_metadata(wdp_path: Path) -> tuple[dict[str, str], list[str]]:
     return descs, sheets
 
 
+# .wdp project description lines *[1]..*[10], in order
+TITLEBLOCK_FIELDS = (
+    "PROJECT_NAME", "CLIENT_NAME", "PANEL_NAME", "VOLTAGE_RATING", "DESIGNED_BY",
+    "CHECKED_BY", "APPROVED_BY", "REVISION", "MATERIAL_FINISH", "GENERAL_TOLERANCE",
+)
+
+
+def _titleblock_value(descs: dict[str, str], idx: int) -> str:
+    """Project value, or '' if it is missing or still the template placeholder. People and ratings are never made up."""
+    val = str(descs.get(f"LINE{idx}") or "").strip()
+    return "" if val.upper() == TITLEBLOCK_FIELDS[idx - 1] else val
+
+
+def _titleblock_warnings(descs: dict[str, str]) -> list[str]:
+    missing = [f for idx, f in enumerate(TITLEBLOCK_FIELDS, start=1) if not _titleblock_value(descs, idx)]
+    return [f"Title block fields missing from the .wdp (nothing was made up): {', '.join(missing)}."] if missing else []
+
+
 def _build_titleblock_attr_map(
     descs: dict[str, str],
     dwg_path: Path,
@@ -87,17 +105,10 @@ def _build_titleblock_attr_map(
     sh_str = f"{sheet_idx_1based:02d}"
     tot_str = f"{max(1, sheet_total):02d}"
     now = _dt.datetime.now()
+    project = {field: _titleblock_value(descs, idx) for idx, field in enumerate(TITLEBLOCK_FIELDS, start=1)}
     return {
-        "PROJECT_NAME": descs.get("LINE1") or dwg_path.parent.name,
-        "CLIENT_NAME": descs.get("LINE2") or "INDUSTRIAL AUTOMATION",
-        "PANEL_NAME": descs.get("LINE3") or "MAIN CONTROL PANEL",
-        "VOLTAGE_RATING": descs.get("LINE4") or "3P 400VAC / 24VDC PELV",
-        "DESIGNED_BY": descs.get("LINE5") or "GAADZ ENG.",
-        "CHECKED_BY": descs.get("LINE6") or "LEAD ENG.",
-        "APPROVED_BY": descs.get("LINE7") or "QA",
-        "REVISION": descs.get("LINE8") or "REV A",
-        "MATERIAL_FINISH": descs.get("LINE9") or "RAL7035",
-        "GENERAL_TOLERANCE": descs.get("LINE10") or "ISO 2768-m",
+        **project,
+        "PROJECT_NAME": project["PROJECT_NAME"] or dwg_path.parent.name,
         "DWG_NO": dwg_path.stem,
         "SHEET": sh_str,
         "SHEET_NO": sh_str,
@@ -583,7 +594,7 @@ def tool_acade_project_init(args: dict[str, Any]) -> dict[str, Any]:
         f'(command "_AEREBUILDDB") (setvar "FILEDIA" 1) (getvar "DWGNAME"))',
         timeout_sec=50.0,
     )
-    return {"wdp": wdp_posix, "created_dwgs": created, "active": str(first_dwg)}
+    return {"wdp": wdp_posix, "created_dwgs": created, "active": str(first_dwg), "warnings": _titleblock_warnings(descriptions)}
 
 
 SECOND_POLE_BLOCK_MAP = {
@@ -852,41 +863,58 @@ V_TO_H_PLC_RUNG_SYMBOL = {
 }
 
 
-def tool_acade_build_plc_from_csv(args: dict[str, Any]) -> dict[str, Any]:
-    """Insert real ACADE PLCIO blocks (HP1W--L header + HP1WA-D channels), convert V*->H* horizontal rung peripherals, add ht0001 terminals, and close +24VDC/0VDC common rails."""
-    import csv as _csv
-
+def _plc_modules(args: dict[str, Any]) -> list[tuple[tuple[str, str, str], list[dict[str, str]]]]:
+    """Read the PLC CSV and return the modules selected by slot_filter, in file order."""
     csv_path = Path(args["csv_path"]).resolve()
     if not csv_path.exists():
         raise FileNotFoundError(f"PLC CSV not found: {csv_path}")
 
-    rows: list[dict[str, str]] = []
-    with csv_path.open("r", encoding="utf-8-sig", newline="") as f:
-        for row in _csv.DictReader(f):
-            blk = (row.get("BLOCK") or "").strip().upper()
-            if blk.startswith("PLC_"):
-                raise ValueError(
-                    f"Invalid fake PLC module name '{blk}' in BLOCK column. "
-                    "Use real iec-60617 peripheral symbols (e.g., HCR1, HPB11, HLT1A, HSW12) or leave blank."
-                )
-            tag = (row.get("TAG") or "").strip()
-            if ":" in tag or " " in tag:
-                raise ValueError(f"Invalid TAG '{tag}' in PLC CSV: ':' and spaces are not allowed (put channel info in DESC3).")
-            rows.append(row)
-
     modules: dict[tuple[str, str, str], list[dict[str, str]]] = {}
-    for row in rows:
-        key = (row.get("RACK", "0").strip(), row.get("SLOT", "2").strip(), row.get("CODE", "").strip())
-        modules.setdefault(key, []).append(row)
+    for row in _skill_module("design_checks").load_plc_rows(csv_path):
+        blk, tag = row.get("BLOCK", "").upper(), row.get("TAG", "")
+        if blk.startswith("PLC_"):
+            raise ValueError(
+                f"Invalid fake PLC module name '{blk}' in BLOCK column. "
+                "Use real iec-60617 peripheral symbols (e.g., HCR1, HPB11, HLT1A, HSW12) or leave blank."
+            )
+        if ":" in tag or " " in tag:
+            raise ValueError(f"Invalid TAG '{tag}' in PLC CSV: ':' and spaces are not allowed (put channel info in DESC3).")
+        modules.setdefault((row.get("RACK", "0"), row.get("SLOT", "2"), row.get("CODE", "")), []).append(row)
 
-    slot_filter = args.get("slot_filter")
-    mod_items = list(modules.items())
-    if slot_filter:
-        allowed = {str(s).strip().upper() for s in slot_filter}
-        mod_items = [
-            (k, v) for idx, (k, v) in enumerate(mod_items)
-            if k[1].strip().upper() in allowed or str(idx) in allowed or str(idx + 1) in allowed
-        ]
+    items = list(modules.items())
+    if args.get("slot_filter"):
+        # Slot numbers only: a list position could select another module (slot 3 was also "the 3rd module", slot 4).
+        allowed = {str(s).strip().upper() for s in args["slot_filter"]}
+        items = [(k, v) for k, v in items if k[1].upper() in allowed]
+    if not items:
+        raise ValueError("No PLC module selected (empty CSV, or slot_filter matches no SLOT value).")
+    return items
+
+
+def _plc_errors(args: dict[str, Any]) -> list[str]:
+    """Everything that must be fixed before any page of this PLC CSV is drawn."""
+    checks = _skill_module("design_checks")
+    catalog = _skill_module("select_devices").load_catalog()
+    errors = checks.terminal_errors(catalog, args.get("terminal_cat"))
+    try:
+        items = _plc_modules(args)
+    except (OSError, KeyError, ValueError) as exc:
+        return errors + [str(exc)]
+    for (rack, slot, _code), rows in items:
+        errors += [f"rack {rack} slot {slot}: {msg}" for _i, _kind, msg in checks.plc_row_issues(rows, catalog)]
+    return errors
+
+
+def tool_acade_build_plc_from_csv(args: dict[str, Any]) -> dict[str, Any]:
+    """Insert real ACADE PLCIO blocks (HP1W--L header + HP1WA-D channels), convert V*->H* horizontal rung peripherals, add ht0001 terminals, and close +24VDC/0VDC common rails."""
+    errors = _plc_errors(args)
+    if errors:
+        raise ValueError("PLC CSV not drawn: " + "; ".join(errors))
+    mod_items = _plc_modules(args)
+    term_lisp = (
+        f'(c:wd_modattrval _tm "MFG" {_lisp_str(_catalog_mfg(args["terminal_cat"]))} nil) '
+        f'(c:wd_modattrval _tm "CAT" {_lisp_str(str(args["terminal_cat"]).strip())} nil) '
+    )
     total_modules = len(mod_items)
     total_pages = max(1, (total_modules + 1) // 2)
     page_index = int(args.get("page_index", 0) or 0)
@@ -920,7 +948,7 @@ def tool_acade_build_plc_from_csv(args: dict[str, Any]) -> dict[str, Any]:
             f'(c:wd_modattrval _pm "TAG" {_lisp_str(mod_tag)} nil) '
             f'(c:wd_modattrval _pm "LINE1" {_lisp_str(f"RACK {rack}")} nil) '
             f'(c:wd_modattrval _pm "LINE2" {_lisp_str(f"SLOT {slot}")} nil) '
-            f'(c:wd_modattrval _pm "MFG" "SIEMENS" nil) '
+            f'(c:wd_modattrval _pm "MFG" {_lisp_str(_catalog_mfg(code))} nil) '
             f'(c:wd_modattrval _pm "CAT" {_lisp_str(code)} nil) '
             f'(c:wd_modattrval _pm "LOC" "+MAIN_PNL" nil) '
             f'(c:wd_modattrval _pm "INST" {_lisp_str(first_inst)} nil) '
@@ -965,8 +993,7 @@ def tool_acade_build_plc_from_csv(args: dict[str, Any]) -> dict[str, Any]:
                     f'(if _tm (progn '
                     f'(c:wd_modattrval _tm "TAGSTRIP" {_lisp_str(t_strip)} nil) '
                     f'(c:wd_modattrval _tm "TERM01" {_lisp_str(t_num)} nil) '
-                    f'(c:wd_modattrval _tm "MFG" "PHOENIX CONTACT" nil) '
-                    f'(c:wd_modattrval _tm "CAT" "3004100" nil) '
+                    f'{term_lisp}'
                     f'(c:wd_modattrval _tm "LOC" "+MAIN_PNL" nil) '
                     f'(c:wd_modattrval _tm "INST" {_lisp_str(first_inst)} nil) '
                     f'(entupd _tm)))'
@@ -976,26 +1003,18 @@ def tool_acade_build_plc_from_csv(args: dict[str, Any]) -> dict[str, Any]:
                     _set_layer_lisp(_lisp_str(wtype)) +
                     f'(c:wd_wire_quik \'({term_x - 1.25} {cy} 0.0) \'({pe_x + 7.5} {cy} 0.0) nil)'
                 )
-                # Insert horizontal peripheral symbol (X4TERM01 @ -7.5, X1TERM02 @ +7.5) with default MFG/CAT if omitted
-                def_mfg = (row.get("MFG") or ("SMC" if blk == "HSV1" else "SIEMENS")).strip().upper()
-                def_cat = (row.get("CAT") or "").strip()
-                if not def_cat:
-                    if blk == "HCR1":
-                        def_cat = "3RT2026-1BB40"
-                    elif blk == "HLT1A":
-                        def_cat = "3SU1152-6AA20-1AA0"
-                    elif blk == "HPX1":
-                        def_cat = "3RG4012-0AG01"
-                    elif blk == "HSV1":
-                        def_cat = "SY5120-5DZ-01"
-                    elif blk in ("HSW12", "HSW11", "HPB11", "HPB12"):
-                        def_cat = "3SU1150-1HB20-1CG0"
+                # Insert horizontal peripheral symbol (X4TERM01 @ -7.5, X1TERM02 @ +7.5). MFG/CAT come from the CSV only:
+                # _plc_errors requires them on parents; children have none (the parent carries the part).
+                is_child = len(blk) >= 4 and blk[3] == "2"
+                part_lisp = "" if is_child else (
+                    f'(c:wd_modattrval _pe "MFG" {_lisp_str(row.get("MFG", "").upper())} nil) '
+                    f'(c:wd_modattrval _pe "CAT" {_lisp_str(row.get("CAT", ""))} nil) '
+                )
                 lisp_parts.append(
                     f'(setq _pe (_agy_ins {_lisp_str(blk)} \'({pe_x} {cy} 0.0) 1.0 nil)) '
                     f'(if _pe (progn '
-                    f'(c:wd_modattrval _pe {_lisp_str("TAG2" if (len(blk) >= 4 and blk[3] == "2") else "TAG1")} {_lisp_str(row.get("TAG", ""))} nil) '
-                    f'(c:wd_modattrval _pe "MFG" {_lisp_str(def_mfg)} nil) '
-                    f'(c:wd_modattrval _pe "CAT" {_lisp_str(def_cat)} nil) '
+                    f'(c:wd_modattrval _pe {_lisp_str("TAG2" if is_child else "TAG1")} {_lisp_str(row.get("TAG", ""))} nil) '
+                    f'{part_lisp}'
                     f'(c:wd_modattrval _pe "DESC1" {_lisp_str(row.get("DESC1", ""))} nil) '
                     f'(c:wd_modattrval _pe "DESC2" {_lisp_str(row.get("DESC2", ""))} nil) '
                     f'(c:wd_modattrval _pe "LOC" {_lisp_str(row.get("LOC", "+FIELD"))} nil) '
@@ -1019,8 +1038,7 @@ def tool_acade_build_plc_from_csv(args: dict[str, Any]) -> dict[str, Any]:
                     f'(if _tm (progn '
                     f'(c:wd_modattrval _tm "TAGSTRIP" {_lisp_str(t_strip)} nil) '
                     f'(c:wd_modattrval _tm "TERM01" {_lisp_str(t_num)} nil) '
-                    f'(c:wd_modattrval _tm "MFG" "PHOENIX CONTACT" nil) '
-                    f'(c:wd_modattrval _tm "CAT" "3004100" nil) '
+                    f'{term_lisp}'
                     f'(c:wd_modattrval _tm "LOC" "+MAIN_PNL" nil) '
                     f'(c:wd_modattrval _tm "INST" {_lisp_str(first_inst)} nil) '
                     f'(entupd _tm)))'
@@ -1285,6 +1303,9 @@ def tool_acade_run_reports_and_retag(args: dict[str, Any]) -> dict[str, Any]:
         fl = sp_path.name.lower()
         sub = "PANEL" if ("panel" in fl or "-lay-" in fl or "_lay_" in fl) else "SCH"
         tb_map = _build_titleblock_attr_map(wdp_descs, sp_path, sh_idx, total_sh, sub=sub)
+        if not wdp_descs:  # no project data: keep what is already in the title block
+            for field in TITLEBLOCK_FIELDS:
+                tb_map.pop(field, None)
         sync_tb_lisp = _lisp_sync_wdm_and_titleblock(sh_str, tb_map)
         tool_autocad_open_or_new({"path": str(sp_path)})
         _run_acade_lisp_checked(
@@ -1295,6 +1316,9 @@ def tool_acade_run_reports_and_retag(args: dict[str, Any]) -> dict[str, Any]:
         )
     if sheet_paths:
         _run_acade_lisp_checked('(command "_AEREBUILDDB")', ["c:wd_insym2"], auto_save=True)
+        res["warnings"] = _titleblock_warnings(wdp_descs) if wdp_descs else [
+            "No .wdp project data found: project fields in the title blocks were not written from the project. Pass wdp_path."
+        ]
     return res
 
 
@@ -1448,11 +1472,12 @@ def _load_catalog_rows() -> dict[str, dict[str, str]]:
         return {(r.get("CAT") or "").strip().upper(): r for r in _csv.DictReader(f)}
 
 
-def _parse_amps(val: str) -> float | None:
-    import re as _re
-
-    m = _re.search(r"(\d+(?:\.\d+)?)\s*A\b", val or "", _re.IGNORECASE)
-    return float(m.group(1)) if m else None
+def _catalog_mfg(cat: Any) -> str:
+    """Manufacturer of a catalog part (never assumed)."""
+    row = _load_catalog_rows().get(str(cat or "").strip().upper())
+    if not row or not (row.get("MFG") or "").strip():
+        raise ValueError(f"'{cat}' or its manufacturer is missing from catalog_master_seed.csv (Fail-Closed).")
+    return row["MFG"].strip().upper()
 
 
 def _skill_module(name: str):
@@ -1483,21 +1508,24 @@ def _auto_mpcb_for_motor(motor_cat: str) -> str:
     return res["mpcb"]["cat"]
 
 
-def _check_overload_range(mpcb_cat: str, motor_cat: str) -> None:
-    """Fail-closed: the MPCB thermal setting range must contain the motor rated current (Ir_min <= In <= Ir_max)."""
-    cat = _load_catalog_rows()
-    mp, mo = cat.get(mpcb_cat.strip().upper()), cat.get(motor_cat.strip().upper())
-    if not mp or not mo:
-        raise ValueError(f"Overload check: '{mpcb_cat}' or '{motor_cat}' missing from catalog_master_seed.csv (Fail-Closed).")
-    rng = (mp.get("IR_RANGE_A") or "").strip()
-    i_n = _parse_amps(mo.get("RATING2", ""))
-    if not rng or "-" not in rng or i_n is None:
-        raise ValueError(f"Overload check: missing IR_RANGE_A for '{mpcb_cat}' or RATING2 for '{motor_cat}' (Fail-Closed).")
-    lo, hi = (float(v) for v in rng.split("-", 1))
-    if not (lo <= i_n <= hi):
-        raise ValueError(
-            f"Overload range mismatch: MPCB '{mpcb_cat}' setting {lo:g}-{hi:g} A does not contain motor '{motor_cat}' In={i_n:g} A."
-        )
+STAR_DELTA_LOCKED = (
+    "STAR_DELTA_3P is locked (Fail-Closed): it needs a 6-terminal motor block (U1 V1 W1 U2 V2 W2 + PE, "
+    "catalog WDBLKNAM 'VMO1_YD6') built with AESYMBUILDER into the project Libs_Custom folder. "
+    "VMO13 has no U2/V2/W2 pins, so the Delta/Star contactors cannot be wired to the motor."
+)
+
+
+def _resolve_circuit_args(args: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Choose the DOL MPCB from motor_cat when none is given, then return (args, reasons not to draw this circuit)."""
+    ctype = str(args.get("circuit_type") or "").strip().upper()
+    if ctype == "STAR_DELTA_3P":
+        return args, [STAR_DELTA_LOCKED]
+    if ctype == "DOL_3P" and args.get("motor_cat") and not args.get("mpcb_cat"):
+        try:
+            args = {**args, "mpcb_cat": _auto_mpcb_for_motor(str(args["motor_cat"]))}
+        except ValueError as exc:
+            return args, [str(exc)]
+    return args, _skill_module("design_checks").power_circuit_errors(ctype, args)
 
 
 def _read_sheet_state() -> acade_layout.SheetState:
@@ -1535,7 +1563,7 @@ def _field_interface_lisp(drops: list[tuple[float, str]], y_term: float, y_cable
     """
     strip = str(args.get("terminal_strip", "-X1"))
     cable_tag = str(args.get("cable_tag") or ("-W" + m_tag.lstrip("-+=").lstrip("M") if m_tag.lstrip("-").startswith("M") else "-W1"))
-    term_cat = str(args.get("terminal_cat", "3044199"))
+    term_cat = str(args["terminal_cat"])
     pe_cat = str(args.get("pe_terminal_cat", ""))
     cable_cat = str(args.get("cable_cat", ""))
     cable_desc = str(args.get("cable_desc", ""))
@@ -1547,7 +1575,9 @@ def _field_interface_lisp(drops: list[tuple[float, str]], y_term: float, y_cable
         lisp.append(_build_symbol_lisp(
             "vt0001",
             [x, y_term],
-            {"TAGSTRIP": strip, "TERM01": f"{base}.{cond}", "MFG": "PHOENIX CONTACT", "CAT": pe_cat if is_pe else term_cat, "LOC": "+MAIN_PNL"},
+            {"TAGSTRIP": strip, "TERM01": f"{base}.{cond}", "LOC": "+MAIN_PNL",
+             "MFG": (_catalog_mfg(pe_cat) if pe_cat else "") if is_pe else _catalog_mfg(term_cat),
+             "CAT": pe_cat if is_pe else term_cat},
             hide=("LOC", "INST"),
         ))
         lisp.append(_build_symbol_lisp(
@@ -1577,6 +1607,9 @@ def _pending_parents(child_tags: list[str], state: "acade_layout.SheetState | No
 def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
     """Insert a verified, DRC-clean industrial circuit macro (BUS_3PH_N_PE, DOL_3P, VFD_3P, PSU_24VDC_PELV) with 100% multi-pole & PELV compliance."""
     ctype = str(args["circuit_type"]).strip().upper()
+    args, errors = _resolve_circuit_args(args)
+    if errors:
+        raise ValueError(f"{ctype} not drawn: " + "; ".join(errors))
     layout_note: dict[str, Any] = {}
     state = None
     warnings: list[str] = []
@@ -1614,16 +1647,13 @@ def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
                 _build_symbol_lisp(
                     "ht0001",
                     [40.0, by],
-                    {"TAGSTRIP": "-X0", "TERM01": term_lbl, "MFG": "PHOENIX CONTACT", "CAT": "3044199", "LOC": "+MAIN_PNL"},
+                    {"TAGSTRIP": "-X0", "TERM01": term_lbl, "MFG": _catalog_mfg(args["terminal_cat"]), "CAT": str(args["terminal_cat"]), "LOC": "+MAIN_PNL"},
                     hide=("LOC", "INST"),
                 )
             )
             arrows.append({"kind": "source", "point": [x_end, by], "sigcode": sig, "wireno": term_lbl})
 
     elif ctype == "DOL_3P":
-        if args.get("motor_cat") and not args.get("mpcb_cat"):
-            args = {**args, "mpcb_cat": _auto_mpcb_for_motor(str(args["motor_cat"]))}
-        _check_overload_range(str(args.get("mpcb_cat", "3RV2021-1JA10")), str(args.get("motor_cat", "1LE1001-1BB22")))
         # Complete 3-pole DOL motor feeder: 3P MPCB (-Q*) + 3P Contactor Contacts (-K*) + Motor (-M*) + isolated PE wire to bottom X8TERM04!
         x1, x2, x3, x_pe = x0, x0 + 10.0, x0 + 20.0, x0 + 30.0
         q_tag = str(args.get("mpcb_tag", "-Q2"))
@@ -1649,7 +1679,7 @@ def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
             _build_symbol_lisp(
                 "VCB11Q13",
                 [x1, 215.0],
-                {"TAG1": q_tag, "MFG": "SIEMENS", "CAT": str(args.get("mpcb_cat", "3RV2021-1JA10")), "LOC": "+MAIN_PNL", "INST": inst, "DESC1": f"MPCB {m_tag}"},
+                {"TAG1": q_tag, "MFG": _catalog_mfg(args["mpcb_cat"]), "CAT": str(args["mpcb_cat"]), "LOC": "+MAIN_PNL", "INST": inst, "DESC1": f"MPCB {m_tag}"},
                 poles=3,
                 pole_spacing=10.0,
             ),
@@ -1663,7 +1693,7 @@ def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
             _build_symbol_lisp(
                 "VMO13",
                 [x2, m_y],
-                {"TAG1": m_tag, "MFG": "SIEMENS", "CAT": str(args.get("motor_cat", "1LE1001-1BB22")), "LOC": "+FIELD", "INST": inst, "DESC1": desc1},
+                {"TAG1": m_tag, "MFG": _catalog_mfg(args["motor_cat"]), "CAT": str(args["motor_cat"]), "LOC": "+FIELD", "INST": inst, "DESC1": desc1},
             ),
         ])
         fi_lisp, fi_warn = _field_interface_lisp([(x1, "U"), (x2, "V"), (x3, "W"), (x_pe, "PE")], 125.0, 110.0, m_tag, args)
@@ -1704,19 +1734,19 @@ def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
             _build_symbol_lisp(
                 "VCB11Q13",
                 [x_l1, 229.0],  # 3 mm above the old position: pin number "6" printed over the VFD's INST text
-                {"TAG1": q_tag, "MFG": "SIEMENS", "CAT": str(args.get("mpcb_cat", "3RV2021-1JA10")), "LOC": "+MAIN_PNL", "INST": inst, "DESC1": f"MPCB {u_tag}"},
+                {"TAG1": q_tag, "MFG": _catalog_mfg(args["mpcb_cat"]), "CAT": str(args["mpcb_cat"]), "LOC": "+MAIN_PNL", "INST": inst, "DESC1": f"INPUT PROTECTION {u_tag}"},
                 poles=3,
                 pole_spacing=15.0,
             ),
             _build_symbol_lisp(
                 "VU1_VFD_3P",
                 [u_x, u_y],
-                {"TAG1": u_tag, "MFG": "SIEMENS", "CAT": str(args.get("vfd_cat", "6SL3210-1KE18-8UF2")), "LOC": "+MAIN_PNL", "INST": inst, "DESC1": str(args.get("desc1", "SINAMICS G120C VFD"))},
+                {"TAG1": u_tag, "MFG": _catalog_mfg(args["vfd_cat"]), "CAT": str(args["vfd_cat"]), "LOC": "+MAIN_PNL", "INST": inst, "DESC1": str(args.get("desc1", "VFD"))},
             ),
             _build_symbol_lisp(
                 "VMO13",
                 [x_v, m_y],
-                {"TAG1": m_tag, "MFG": "SIEMENS", "CAT": str(args.get("motor_cat", "1LE1001-1BB22")), "LOC": "+FIELD", "INST": inst, "DESC1": f"MOTOR {m_tag}"},
+                {"TAG1": m_tag, "MFG": _catalog_mfg(args["motor_cat"]), "CAT": str(args["motor_cat"]), "LOC": "+FIELD", "INST": inst, "DESC1": f"MOTOR {m_tag}"},
             ),
         ])
         fi_lisp, fi_warn = _field_interface_lisp([(x_u, "U"), (x_v, "V"), (x_w, "W"), (x_pe, "PE")], 108.0, 97.0, m_tag, args)
@@ -1727,6 +1757,7 @@ def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
         # Complete IEC 60204-1 Grounded PELV 24VDC Power Supply:
         # 2-pole MCB (-Q3) cutting BOTH L and N -> VG1_PSU_24V top L1(+8), N(+21), PE(+34);
         # Bottom isolated +24V(+12) & 0V(+30) -> 0VDC grounded to PE bar + paired Source Arrows!
+        psu_mcb = _skill_module("design_checks").PSU_MCB_CAT
         q_tag = str(args.get("mcb_tag", "-Q3"))
         g_tag = str(args.get("psu_tag", "-G1"))
         inst = str(args.get("inst", "=MAIN"))
@@ -1767,81 +1798,15 @@ def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
             _build_symbol_lisp(
                 "VCB11Q13",
                 [x_l, 222.0],
-                {"TAG1": q_tag, "MFG": "SIEMENS", "CAT": "5SL6210-7", "LOC": "+MAIN_PNL", "INST": inst, "DESC1": f"MCB 2P 10A {g_tag}"},
+                {"TAG1": q_tag, "MFG": _catalog_mfg(psu_mcb), "CAT": psu_mcb, "LOC": "+MAIN_PNL", "INST": inst, "DESC1": f"MCB 2P 10A {g_tag}"},
                 poles=2,
                 pole_spacing=13.0,
             ),
             _build_symbol_lisp(
                 "VG1_PSU_24V",
                 [g_x, g_y],
-                {"TAG1": g_tag, "MFG": "SIEMENS", "CAT": str(args.get("psu_cat", "6EP1334-2BA20")), "LOC": "+MAIN_PNL", "INST": inst, "DESC1": str(args.get("desc1", "SITOP 24VDC 10A PELV"))},
+                {"TAG1": g_tag, "MFG": _catalog_mfg(args["psu_cat"]), "CAT": str(args["psu_cat"]), "LOC": "+MAIN_PNL", "INST": inst, "DESC1": str(args.get("desc1", "POWER SUPPLY 24VDC PELV"))},
             ),
-        ])
-    elif ctype == "STAR_DELTA_3P":
-        _check_overload_range(str(args.get("mpcb_cat", "3RV2021-4DA10")), str(args.get("motor_cat", "1LE1001-1CB23")))
-        # VMO13 has only U1/V1/W1 + PE: winding ends U2/V2/W2 would be left unconnected (motor never runs in Delta).
-        raise ValueError(
-            "STAR_DELTA_3P is disabled (Fail-Closed): it needs a 6-terminal motor block (U1 V1 W1 U2 V2 W2 + PE, "
-            "catalog WDBLKNAM 'VMO1_YD6') built with AESYMBUILDER into the project Libs_Custom folder. "
-            "VMO13 has no U2/V2/W2 pins, so the Delta/Star contactors cannot be wired to the motor."
-        )
-        # Complete IEC 3-pole Star-Delta motor feeder:
-        # 3P MPCB (-Q*) + 3P Main Contactor contacts (-K*M) + 3P Delta Contactor contacts (-K*D) + 3P Star Contactor contacts (-K*S) + Motor + PE!
-        q_tag = str(args.get("mpcb_tag", "-Q1"))
-        km_tag = str(args.get("contactor_tag", "-K1M"))
-        kd_tag = str(args.get("delta_tag", "-K1D"))
-        ks_tag = str(args.get("star_tag", "-K1S"))
-        m_tag = str(args.get("motor_tag", "-M1"))
-        inst = str(args.get("inst", "=CONVEYOR"))
-        desc1 = str(args.get("desc1", "STAR-DELTA MOTOR 11KW"))
-        x1, x2, x3, x_pe = x0, x0 + 10.0, x0 + 20.0, x0 + 32.0
-        kd_x = x0 + 44.0
-        ks_x = x0 + 82.0
-        y_q, y_km, m_y = 222.0, 176.0, 82.0
-        y_kd, y_ks = 176.0, 176.0
-
-        wires.extend([
-            # Main 3-phase vertical drops through MPCB (-Q*) and Main Contactor (-K*M) to VMO13 pins (-6.4,+3.9), (0,+7.5), (+6.4,+3.9)
-            {"p1": [x1, y_l1], "p2": [x1, m_y + 12.0], "layer": "PWR_L1_BN_2.5"},
-            {"p1": [x1, m_y + 12.0], "p2": [x2 - 6.4, m_y + 3.9], "layer": "PWR_L1_BN_2.5"},
-            {"p1": [x2, y_l2], "p2": [x2, m_y + 7.5], "layer": "PWR_L2_BK_2.5"},
-            {"p1": [x3, y_l3], "p2": [x3, m_y + 12.0], "layer": "PWR_L3_GY_2.5"},
-            {"p1": [x3, m_y + 12.0], "p2": [x2 + 6.4, m_y + 3.9], "layer": "PWR_L3_GY_2.5"},
-            # Isolated PE drop to motor bottom PE pin X8TERM04 @ (x2, m_y - 7.5)
-            {"p1": [x_pe, y_pe], "p2": [x_pe, m_y - 14.0], "layer": "PWR_PE_GNYE_2.5"},
-            {"p1": [x_pe, m_y - 14.0], "p2": [x2, m_y - 14.0], "layer": "PWR_PE_GNYE_2.5"},
-            {"p1": [x2, m_y - 14.0], "p2": [x2, m_y - 7.5], "layer": "PWR_PE_GNYE_2.5"},
-            # Delta branch taps below MPCB (Y=202, 198, 194) -> 3P Delta Contactor VCR21 @ y_kd=176 -> Winding 2 bus (Y=146, 141, 136)
-            {"p1": [x1, 202.0], "p2": [kd_x, 202.0], "layer": "PWR_L1_BN_2.5"},
-            {"p1": [x2, 198.0], "p2": [kd_x + 10.0, 198.0], "layer": "PWR_L2_BK_2.5"},
-            {"p1": [x3, 194.0], "p2": [kd_x + 20.0, 194.0], "layer": "PWR_L3_GY_2.5"},
-            {"p1": [kd_x, 202.0], "p2": [kd_x, 146.0], "layer": "PWR_L1_BN_2.5"},
-            {"p1": [kd_x + 10.0, 198.0], "p2": [kd_x + 10.0, 141.0], "layer": "PWR_L2_BK_2.5"},
-            {"p1": [kd_x + 20.0, 194.0], "p2": [kd_x + 20.0, 136.0], "layer": "PWR_L3_GY_2.5"},
-            # Winding 2 horizontal links from Delta bottom to Star bottom (isolated from live phases until K_Delta or K_Star closes!)
-            {"p1": [kd_x, 146.0], "p2": [ks_x, 146.0], "layer": "PWR_L1_BN_2.5"},
-            {"p1": [kd_x + 10.0, 141.0], "p2": [ks_x + 10.0, 141.0], "layer": "PWR_L2_BK_2.5"},
-            {"p1": [kd_x + 20.0, 136.0], "p2": [ks_x + 20.0, 136.0], "layer": "PWR_L3_GY_2.5"},
-            # 3P Star Contactor VCR21 @ y_ks=176 (X2TERM01..03 @ Y≈181..183.5, X8TERM02..06 @ Y≈168.5..171):
-            # Split top Star-point segments cleanly ABOVE VCR21 (Y=186..196) and bottom Winding-2 drops BELOW VCR21 (Y=166..146/141/136)
-            # so even before symbol wire-trimming, the Star shorting bridge at Y=196 NEVER shorts L1-L2-L3 on the Delta/Supply side!
-            {"p1": [ks_x, 196.0], "p2": [ks_x, 181.0], "layer": "PWR_STAR_BK_2.5"},
-            {"p1": [ks_x + 10.0, 196.0], "p2": [ks_x + 10.0, 181.0], "layer": "PWR_STAR_BK_2.5"},
-            {"p1": [ks_x + 20.0, 196.0], "p2": [ks_x + 20.0, 181.0], "layer": "PWR_STAR_BK_2.5"},
-            {"p1": [ks_x, 196.0], "p2": [ks_x + 20.0, 196.0], "layer": "PWR_STAR_BK_2.5"},
-            {"p1": [ks_x, 171.0], "p2": [ks_x, 146.0], "layer": "PWR_L1_BN_2.5"},
-            {"p1": [ks_x + 10.0, 171.0], "p2": [ks_x + 10.0, 141.0], "layer": "PWR_L2_BK_2.5"},
-            {"p1": [ks_x + 20.0, 171.0], "p2": [ks_x + 20.0, 136.0], "layer": "PWR_L3_GY_2.5"},
-        ])
-        dots.extend([[x1, y_l1], [x2, y_l2], [x3, y_l3], [x_pe, y_pe], [x1, 202.0], [x2, 198.0], [x3, 194.0], [ks_x + 10.0, 196.0]])
-        sym_lisps.extend([
-            _build_symbol_lisp("VCB11Q13", [x1, y_q], {"TAG1": q_tag, "MFG": "SIEMENS", "CAT": str(args.get("mpcb_cat", "3RV2021-4DA10")), "LOC": "+MAIN_PNL", "INST": inst, "DESC1": f"MPCB {m_tag}"}, poles=3, pole_spacing=10.0),
-            _build_symbol_lisp("VCR21", [x1, y_km], {"TAG2": km_tag, "LOC": "+MAIN_PNL", "INST": inst, "DESC1": f"MAIN CONTACTS {km_tag}"}, poles=3, pole_spacing=10.0),
-            _build_symbol_lisp("VCR21", [kd_x, y_kd], {"TAG2": kd_tag, "LOC": "+MAIN_PNL", "INST": inst, "DESC1": f"DELTA CONTACTS {kd_tag}"}, poles=3, pole_spacing=10.0),
-            _build_symbol_lisp("VCR21", [ks_x, y_ks], {"TAG2": ks_tag, "LOC": "+MAIN_PNL", "INST": inst, "DESC1": f"STAR CONTACTS {ks_tag}"}, poles=3, pole_spacing=10.0),
-            _build_symbol_lisp("VMO13", [x2, m_y], {"TAG1": m_tag, "MFG": "SIEMENS", "CAT": str(args.get("motor_cat", "1LE1001-1CB23")), "LOC": "+FIELD", "INST": inst, "DESC1": desc1}),
-            # Mechanical interlock line on LINK layer between Delta and Star contactors
-            f'(entmake (list \'(0 . "LINE") \'(8 . "LINK") (list 10 {kd_x + 20.0} {y_kd} 0.0) (list 11 {ks_x} {y_ks} 0.0)))',
         ])
     elif ctype == "SAFETY_3SK1_2CH":
         # Complete ISO 13849-1 Category 4 / PLe Dual-Channel Safety Relay (VK1_SAFE 3SK1 + 2-Channel E-Stop VPB12/VPB22)
@@ -1947,18 +1912,13 @@ def _validate_plan(steps: Any) -> list[str]:
                 errors.append(f"step {i} ({tool}): {key}={a[key]!r} not in {spec['enum']}")
         if tool == "acade_insert_verified_circuit":
             ctype = str(a.get("circuit_type", "")).upper()
-            if ctype == "STAR_DELTA_3P":
-                errors.append(f"step {i}: STAR_DELTA_3P is locked until the VMO1_YD6 motor block exists")
-            if ctype == "DOL_3P":
-                try:
-                    mpcb = a.get("mpcb_cat") or (_auto_mpcb_for_motor(str(a["motor_cat"])) if a.get("motor_cat") else "3RV2021-1JA10")
-                    _check_overload_range(str(mpcb), str(a.get("motor_cat", "1LE1001-1BB22")))
-                except ValueError as exc:
-                    errors.append(f"step {i} (DOL_3P): {exc}")
+            errors.extend(f"step {i} ({ctype}): {msg}" for msg in _resolve_circuit_args(a)[1])
             tags = [str(a[k]) for k in PLAN_PARENT_TAG_ARGS if a.get(k)]
         elif tool == "acade_insert_schematic_symbol":
             tags = [str((a.get("attributes") or {}).get("TAG1", ""))] if (a.get("attributes") or {}).get("TAG1") else []
         else:
+            if tool == "acade_build_plc_from_csv" and a.get("csv_path"):
+                errors.extend(f"step {i} ({tool}): {msg}" for msg in _plc_errors(a))
             tags = []
         for t in tags:
             if t in tag_owner and tag_owner[t] != i:
@@ -2234,7 +2194,7 @@ TOOLS = [
     },
     {
         "name": "acade_insert_verified_circuit",
-        "description": "Insert a pre-engineered, DRC-clean industrial circuit macro (DOL_3P checks MPCB setting range vs motor In; STAR_DELTA_3P is disabled until a 6-terminal motor block exists): BUS_3PH_N_PE, DOL_3P, VFD_3P, PSU_24VDC_PELV, STAR_DELTA_3P, or SAFETY_3SK1_2CH.",
+        "description": "Insert a pre-engineered, DRC-clean industrial circuit macro: BUS_3PH_N_PE, DOL_3P, VFD_3P, PSU_24VDC_PELV or SAFETY_3SK1_2CH (STAR_DELTA_3P is locked). Nothing is assumed: BUS/DOL/VFD/PSU need panel_wire_mm2 + panel_wire_source and can only draw 2.5 mm2. BUS also needs upstream_protection_a + terminal_cat; PSU needs psu_cat; DOL and VFD need motor_cat, terminal_cat, motor_cable_mm2 and motor_cable_length_m; VFD also needs vfd_cat, mpcb_cat and datasheet input data. Ask the user for missing values; never make them up.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2242,11 +2202,20 @@ TOOLS = [
                 "origin_x": {"type": ["number", "string"], "description": "Omit or 'auto' to auto-place in the first free column (reads the active sheet). An explicit value is checked for overlap (Fail-Closed)."},
                 "skip_layout_check": {"type": "boolean", "default": False, "description": "Skip sheet read/overlap check (only for an empty, freshly opened sheet)."},
                 "motor_cat": {"type": "string", "description": "Motor catalog number (DOL_3P/VFD_3P). With motor_cat and no mpcb_cat, DOL_3P selects the MPCB automatically."},
-                "mpcb_cat": {"type": "string", "description": "MPCB catalog number; must have IR_RANGE_A containing motor In (Fail-Closed)."},
-                "vfd_cat": {"type": "string"},
-                "psu_cat": {"type": "string"},
+                "mpcb_cat": {"type": "string", "description": "DOL_3P: 3-pole MPCB whose IR_RANGE_A contains motor In. VFD_3P (required): 3-pole input protection within the VFD datasheet limits."},
+                "vfd_cat": {"type": "string", "description": "VFD_3P (required)."},
+                "psu_cat": {"type": "string", "description": "PSU_24VDC_PELV (required)."},
+                "panel_wire_mm2": {"type": "number", "description": "Calculated panel conductor size. Required for BUS/DOL/VFD/PSU; only 2.5 can be drawn."},
+                "panel_wire_source": {"type": "string", "description": "Calculation or document that confirms panel_wire_mm2."},
+                "upstream_protection_a": {"type": "number", "description": "BUS_3PH_N_PE: rating of the device protecting the bus."},
+                "motor_cable_mm2": {"type": "number", "description": "DOL_3P/VFD_3P: calculated motor cable size; only 2.5 can be drawn."},
+                "motor_cable_length_m": {"type": "number", "description": "DOL_3P/VFD_3P: cable length for the voltage-drop check."},
+                "k_corr": {"type": "number", "description": "Cable correction factor for the rough size check; values above 0.8 are treated as 0.8."},
+                "vfd_input_a": {"type": "number", "description": "VFD_3P: rated input current from the VFD datasheet."},
+                "vfd_max_protection_a": {"type": "number", "description": "VFD_3P: largest upstream protection allowed by the VFD datasheet."},
+                "vfd_data_source": {"type": "string", "description": "VFD_3P: datasheet and page for the two values above."},
                 "terminal_strip": {"type": "string", "default": "-X1", "description": "Strip for +FIELD motor terminals (TERM01 = <motor>.U/V/W/PE)."},
-                "terminal_cat": {"type": "string", "default": "3044199"},
+                "terminal_cat": {"type": "string", "description": "Required for BUS/DOL/VFD: catalog terminal that uses block HT0001."},
                 "pe_terminal_cat": {"type": "string", "description": "Verified PE terminal block catalog number (warning if missing)."},
                 "cable_tag": {"type": "string", "description": "Default -W<n> from motor tag -M<n>."},
                 "cable_cat": {"type": "string"},
@@ -2287,17 +2256,19 @@ TOOLS = [
     },
     {
         "name": "acade_build_plc_from_csv",
-        "description": "Validate peripheral BLOCK names in PLC I/O CSV and run ACADE Spreadsheet to PLC I/O Utility (AESS2PLC) with automatic 2-module/sheet pagination.",
+        "description": "Check the PLC I/O CSV, then draw its PLC modules (2 per sheet). Every parent device needs MFG and CAT from the catalog; nothing is filled in. Fail-safe inputs (F-DI, SAFE_* wires, VS0/VS1 test pulses) are refused: draw them from the approved safety design and select the other slots with slot_filter.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "csv_path": {"type": "string"},
                 "wdi_path": {"type": "string"},
-                "slot_filter": {"type": "array", "items": {"type": "string"}},
+                "terminal_cat": {"type": "string", "description": "Catalog terminal that uses block HT0001 (fuse terminals are refused)."},
+                "terminal_strip": {"type": "string"},
+                "slot_filter": {"type": "array", "items": {"type": "string"}, "description": "SLOT values to draw (not list positions)."},
                 "page_index": {"type": "integer", "default": 0},
                 "auto_save": {"type": "boolean", "default": True},
             },
-            "required": ["csv_path"],
+            "required": ["csv_path", "terminal_cat"],
         },
     },
     {
