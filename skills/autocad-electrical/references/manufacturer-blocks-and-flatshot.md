@@ -81,7 +81,7 @@ Block 2D sau Luồng A hoặc Luồng B vẫn chưa có dữ liệu thông minh 
 4. **Ánh xạ vào `footprint_lookup.mdb`:**
    - Mở *Panel tab → Other Tools → **Footprint Database File Editor*** (hoặc chỉnh trực tiếp trong `footprint_lookup.mdb` theo bảng hãng `SIEMENS`, `SCHNEIDER`...).
    - Thêm dòng ánh xạ: `MFG = SIEMENS`, `CAT = 3VA1163-6GF42-0AA0` → trỏ tới file `3VA1163_FRONT.dwg` vừa tạo.
-   - Từ đây, khi dùng *Panel tab → Insert Component (Icon Menu) → **Schematic List*** (`AEFOOTPRINT`), ACADE sẽ tự động chèn đúng block hãng `1:1`, đánh số `AEBALLOON` và xuất `Panel BOM` tự động.
+   - Từ đây, khi dùng *Panel tab → Insert Component (Icon Menu) → **Schematic List*** (`AEFOOTPRINTSCH`), ACADE sẽ tự động chèn đúng block hãng `1:1`, đánh số `AEBALLOON` và xuất `Panel BOM` tự động.
 
 ### B. Biến thành Smart Schematic Symbol (nếu chuyển block hãng sang Sơ đồ nguyên lý)
 1. Mở **`AESYMBUILDER`** → chọn loại Symbol (`Vertical` / `Horizontal`, nhóm `FAMILY` như `Q1`, `K1`, `A1`).

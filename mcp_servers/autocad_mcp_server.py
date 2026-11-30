@@ -963,12 +963,17 @@ def tool_acade_sync_panel_footprints(args: dict[str, Any]) -> dict[str, Any]:
     ]
     res: dict[str, Any] = {"count": len(items), "components": items}
     if args.get("run_aefootprint") and res.get("components"):
-        panel_candidates = [
-            Path(os.environ["ACADE_LIBS_DIR"]) / "panel" / "CUSTOM" if os.environ.get("ACADE_LIBS_DIR") else None,
-            Path(r"F:\Projects\CAD\Libraries\AutoCAD-Electrical\2027\Libs\panel\CUSTOM"),
-            Path(r"C:\Users\Public\Documents\Autodesk\Acade 2027\Libs\panel\CUSTOM"),
+        project_dir = Path(args["project_dir"]).resolve() if args.get("project_dir") else None
+        allow_placeholder = bool(args.get("allow_placeholder", False))
+        project_custom = project_dir / "Libs_Custom" / "panel" / "CUSTOM" if project_dir else None
+        # Search order: project Libs_Custom (reviewed or placeholder blocks) -> shared Libs\panel\CUSTOM (read-only)
+        search_roots = [
+            r for r in (
+                project_custom,
+                Path(os.environ["ACADE_LIBS_DIR"]) / "panel" / "CUSTOM" if os.environ.get("ACADE_LIBS_DIR") else None,
+                Path(r"C:\Users\Public\Documents\Autodesk\Acade 2027\Libs\panel\CUSTOM"),
+            ) if r is not None
         ]
-        panel_root = next((p for p in panel_candidates if p is not None and p.exists()), panel_candidates[1])
         placements = args.get("placements") or {}
         enc = args.get("enclosure_size") or {}
         enc_w = float(enc.get("width_mm", 800.0))
@@ -1013,15 +1018,16 @@ def tool_acade_sync_panel_footprints(args: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError(f"Component '{comp.get('tag')}' has empty CAT in [COMP]; assign catalog before syncing footprints!")
             cat_clean = cat_raw.replace("-", "_").replace("/", "_")
             blknam = f"PNL_{mfg.replace(' ', '_')}_{cat_clean}"
-            dwg_path = panel_root / mfg / f"{blknam}.dwg"
             cat_row = fp_catalog.get(cat_raw)
-            if not dwg_path.exists():
-                if not cat_row:
+            dwg_path = next((r / mfg / f"{blknam}.dwg" for r in search_roots if (r / mfg / f"{blknam}.dwg").exists()), None)
+            if dwg_path is None:
+                if not cat_row or not allow_placeholder or project_custom is None:
                     raise FileNotFoundError(
-                        f"Missing verified panel footprint for '{comp.get('tag')}' ({mfg} {cat_raw}): "
-                        f"neither {dwg_path} nor an entry in verified_footprints_catalog.csv exists (Fail-Closed)."
+                        f"Missing panel footprint block for '{comp.get('tag')}' ({mfg} {cat_raw}) in {[str(r) for r in search_roots]} "
+                        "(Fail-Closed). Place the manufacturer footprint there, or pass project_dir + allow_placeholder=true "
+                        "to build a PLACEHOLDER block (Gatekeeper will block release until it is replaced)."
                     )
-                dwg_path = _build_panel_footprint_dwg_if_missing(panel_root.parent, mfg, blknam, cat_row)
+                dwg_path = _build_panel_footprint_dwg_if_missing(project_custom.parent, mfg, blknam, cat_row)
             w_mm = float((cat_row or {}).get("W_MM") or 60.0)
             h_mm = float((cat_row or {}).get("H_MM") or 100.0)
             tag = comp.get("tag", "")
@@ -1839,7 +1845,7 @@ TOOLS = [
     },
     {
         "name": "acade_build_plc_from_csv",
-        "description": "Validate peripheral BLOCK names in PLC I/O CSV and run ACADE Spreadsheet to PLC I/O Utility (AEPLCIO) with automatic 2-module/sheet pagination.",
+        "description": "Validate peripheral BLOCK names in PLC I/O CSV and run ACADE Spreadsheet to PLC I/O Utility (AESS2PLC) with automatic 2-module/sheet pagination.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1854,7 +1860,7 @@ TOOLS = [
     },
     {
         "name": "acade_sync_panel_footprints",
-        "description": "Query COMP (+MAIN_PNL, +DOOR) from Project Scratch .mdb to sync verified 1:1 Panel Footprints (P_TAG1) on 07_panel_layout.dwg (Fail-Closed if missing from catalog).",
+        "description": "Query COMP (+MAIN_PNL, +DOOR) from Project Scratch .mdb and insert 1:1 Panel Footprints (P_TAG1) on 07_panel_layout.dwg. Fail-Closed if the footprint block is missing, unless allow_placeholder=true (PLACEHOLDER blocks fail the Gatekeeper).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1862,13 +1868,15 @@ TOOLS = [
                 "enclosure_size": {"type": "object", "description": "{\"width_mm\": 800, \"height_mm\": 1200}"},
                 "placements": {"type": "object", "description": "Optional {\"-Q1\": [x, y], ...} overrides"},
                 "run_aefootprint": {"type": "boolean", "default": False},
+                "project_dir": {"type": "string", "description": "Project folder; footprints are looked up in <project_dir>/Libs_Custom/panel/CUSTOM first."},
+                "allow_placeholder": {"type": "boolean", "default": False, "description": "Build PLACEHOLDER=1 footprints for missing blocks (Gatekeeper blocks release until replaced)."},
             },
             "required": ["mdb_path"],
         },
     },
     {
         "name": "acade_run_reports_and_retag",
-        "description": "Run project-wide equipotential wire numbering (%S%N), AEREBUILDDB, AERETAG, and deterministic Title Block + WD_M.SHEET sync across all sheets.",
+        "description": "Run project-wide equipotential wire numbering (%S%N), AEREBUILDDB, AEPROJUPDATE, and deterministic Title Block + WD_M.SHEET sync across all sheets.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1945,7 +1953,22 @@ def _send(msg: dict[str, Any]) -> None:
     sys.stdout.flush()
 
 
+def dump_schemas(out_dir: Path) -> list[Path]:
+    """Write one <tool>.json per MCP tool (name, description, inputSchema) for clients that keep schema files."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written = []
+    for tool in TOOLS:
+        path = out_dir / f"{tool['name']}.json"
+        path.write_text(json.dumps(tool, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        written.append(path)
+    return written
+
+
 def main() -> None:
+    if len(sys.argv) == 3 and sys.argv[1] == "--dump-schemas":
+        for path in dump_schemas(Path(sys.argv[2])):
+            print(path)
+        return
     for raw in sys.stdin:
         line = raw.strip()
         if not line:

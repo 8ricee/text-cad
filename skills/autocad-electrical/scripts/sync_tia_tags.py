@@ -1,7 +1,7 @@
-"""Bidirectional Converter between AutoCAD Electrical (CSV / AEEXPORT) and Siemens TIA Portal (PLC Tags CSV & AutomationML .aml).
+"""Bidirectional Converter between AutoCAD Electrical (CSV / Export to Spreadsheet) and Siemens TIA Portal (PLC Tags CSV & AutomationML .aml).
 
 Supported modes:
-1. --mode acade-to-tia : Convert ACADE PLC I/O CSV (or AEEXPORT CSV) -> TIA Portal PLC Tags CSV
+1. --mode acade-to-tia : Convert ACADE PLC I/O CSV (or "Export to Spreadsheet" CSV) -> TIA Portal PLC Tags CSV
    - Filters out secondary channels of 1oo2 Fail-Safe DI pairs (:CH2 / 1oo2 DUAL CH8).
    - Infers Data Type ('Bool' for %I/%Q, 'Int' for %IW/%QW, 'DInt' for %ID/%QD).
    - Generates symbolic tag names from TAG + DESC1 and preserves Vietnamese Unicode comments from DESC2.
@@ -50,7 +50,7 @@ def is_secondary_1oo2_channel(row: dict[str, str]) -> bool:
 
 
 def convert_acade_to_tia(in_csv: Path, out_csv: Path) -> int:
-    """Convert ACADE PLC I/O CSV (or AEEXPORT Component CSV) to TIA Portal PLC Tag Table import CSV."""
+    """Convert ACADE PLC I/O CSV (or "Export to Spreadsheet" Component CSV) to TIA Portal PLC Tag Table import CSV."""
     with in_csv.open("r", encoding="utf-8-sig", newline="") as f:
         rows = list(csv.DictReader(f))
 

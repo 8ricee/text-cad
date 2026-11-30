@@ -1,9 +1,19 @@
-"""Seed AutoCAD Electrical Access Databases (.mdb) via 64-bit Windows ODBC.
+"""Seed AutoCAD Electrical Access Databases (.mdb) via 64-bit Windows ODBC — PROJECT-SCOPED (v1.10).
 
-Idempotently upserts:
-1. templates/catalog_master_seed.csv -> default_cat.mdb (family tables + _PINLIST)
-2. templates/verified_footprints_catalog.csv -> footprint_lookup.mdb (MFG tables)
-3. Verifies Siemens S7-1500/S7-1200 module codes in ace_plc.mdb
+Never touches the machine-wide AeData databases or the Autodesk Libs folders. For the project in --project-dir:
+1. templates/catalog_master_seed.csv -> <project>/<wdp-name>_cat.mdb (project-specific catalog, copied from
+   default_cat.mdb on first run; ACADE uses it before default_cat.mdb)
+2. templates/verified_footprints_catalog.csv -> <project>/<wdp-name>_footprint_lookup.mdb (copied from AeData on first
+   run; Autodesk Help "About the Footprint Lookup File": first file searched, in the .wdp folder)
+3. Verifies Siemens S7-1500/S7-1200 module codes in ace_plc.mdb (read-only)
+
+Every .mdb write is transactional: the target is copied to *.seeding.mdb, the SQL runs on the copy, and only a
+fully successful run replaces the target (after a timestamped *.bak.mdb). Any error leaves the target untouched.
+
+Geometry generated with ezdxf (black-box schematic symbols, panel footprints) is a PLACEHOLDER: it is only built
+with --placeholder, carries the invisible attribute PLACEHOLDER=1 (Gatekeeper metric placeholder_blocks fails
+on it), and is written to <project>/Libs_Custom/{iec-60617,panel/CUSTOM}, which is prepended to the .wdp
+search paths (+[1] / +[3]). Review each block in AESYMBUILDER, delete the PLACEHOLDER attribute, and save.
 
 Uses PowerShell System.Data.Odbc (zero external Python ODBC dependencies required).
 """
@@ -14,7 +24,9 @@ import argparse
 import csv
 import json
 import shutil
+import os
 import subprocess
+import time
 from pathlib import Path
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
@@ -47,11 +59,49 @@ def detect_panel_libs_dir() -> Path:
 
 
 def backup_mdb(mdb_path: Path) -> Path:
-    """Create a .mdb.bak safety backup before mutating an Access database."""
-    bak = mdb_path.with_suffix(".mdb.bak")
-    if not bak.exists():
-        shutil.copy2(mdb_path, bak)
+    """Create a timestamped backup next to the database (never overwritten)."""
+    bak = mdb_path.with_name(f"{mdb_path.stem}.{time.strftime('%Y%m%d-%H%M%S')}.bak.mdb")
+    shutil.copy2(mdb_path, bak)
     return bak
+
+
+def transactional_mdb(target: Path, apply):
+    """Run apply(work_copy) on a copy of target; replace target only if apply succeeds (rollback = drop the copy)."""
+    work = target.with_name(f"{target.stem}.seeding.mdb")
+    shutil.copy2(target, work)
+    try:
+        result = apply(work)
+    except BaseException:
+        work.unlink(missing_ok=True)
+        raise
+    backup_mdb(target)
+    os.replace(work, target)
+    return result
+
+
+def ensure_project_copy(src: Path, dst: Path) -> Path:
+    """Create a project-local copy of an ACADE database the first time; never modify the shared source."""
+    if not dst.exists():
+        if not src.exists():
+            raise FileNotFoundError(f"Source database not found: {src}")
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+    return dst
+
+
+def prepend_wdp_search_paths(wdp: Path, iec_dir: Path, panel_dir: Path) -> bool:
+    """Put <project>/Libs_Custom first in the .wdp schematic (+[1]) and panel (+[3]) library search paths."""
+    lines = wdp.read_text(encoding="utf-8", errors="replace").splitlines()
+    changed = False
+    for i, ln in enumerate(lines):
+        for key, folder in (("+[1]", iec_dir), ("+[3]", panel_dir)):
+            entry = folder.as_posix().rstrip("/") + "/"
+            if ln.startswith(key) and not ln[len(key):].startswith(entry):
+                lines[i] = key + entry + ";" + ln[len(key):]
+                changed = True
+    if changed:
+        wdp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return changed
 
 FAMILY_TO_TABLE = {
     "Q": "CB",
@@ -111,7 +161,6 @@ def _sql_val(val: str) -> str:
 
 def seed_catalog_mdb(cat_mdb: Path, seed_csv: Path) -> dict[str, int]:
     """Upsert catalog_master_seed.csv rows into default_cat.mdb family tables and _PINLIST."""
-    backup_mdb(cat_mdb)
     with seed_csv.open("r", encoding="utf-8-sig", newline="") as f:
         rows = list(csv.DictReader(f))
 
@@ -233,7 +282,11 @@ def convert_dxf_to_dwg(dxf_path: Path, dwg_path: Path) -> Path:
 
 
 def _build_panel_footprint_dwg_if_missing(panel_dir: Path, mfg: str, blknam: str, row: dict[str, str]) -> Path:
-    """Create a 5-detail 1:1 mm Smart Panel Footprint .dwg (outer body, bezel, terminals, screw holes, DIN/base mount + P_TAG1)."""
+    """PLACEHOLDER footprint (outline + mounting from verified W/H/holes; terminal circles are schematic only).
+
+    Carries PLACEHOLDER=1 so the Gatekeeper refuses release until the block is replaced by the manufacturer
+    footprint (FLATSHOT/AESYMBUILDER). panel_dir must be the project's Libs_Custom/panel folder.
+    """
     import ezdxf
 
     w_mm = float(row.get("W_MM", "0") or 0)
@@ -291,19 +344,25 @@ def _build_panel_footprint_dwg_if_missing(panel_dir: Path, mfg: str, blknam: str
     msp.add_attdef("CAT", insert=(2.0, 5.0), text=cat, height=2.0, dxfattribs={"flags": 1})
     msp.add_attdef("LOC", insert=(2.0, 8.0), text="+MAIN_PNL", height=2.0, dxfattribs={"flags": 1})
     msp.add_attdef("ASSYCODE", insert=(2.0, 11.0), text="", height=2.0, dxfattribs={"flags": 1})
+    msp.add_attdef("PLACEHOLDER", insert=(2.0, 14.0), text="1", height=2.0, dxfattribs={"flags": 1})
     doc.saveas(tmp_dxf)
     convert_dxf_to_dwg(tmp_dxf, out_dwg)
     tmp_dxf.unlink(missing_ok=True)
     return out_dwg
 
 
-def seed_footprint_mdb(fp_mdb: Path, fp_csv: Path, panel_dir: Path) -> dict[str, int]:
-    """Upsert verified_footprints_catalog.csv entries into footprint_lookup.mdb and ensure real .dwg footprint blocks exist."""
-    backup_mdb(fp_mdb)
+def seed_footprint_mdb(fp_mdb: Path, fp_csv: Path, panel_dir: Path, placeholder: bool = False) -> dict[str, object]:
+    """Upsert verified_footprints_catalog.csv rows into footprint_lookup.mdb.
+
+    A footprint .dwg must already exist in panel_dir/CUSTOM/<MFG>/; otherwise it is reported as missing
+    (fail-closed) unless placeholder=True, which builds a PLACEHOLDER block there.
+    """
     with fp_csv.open("r", encoding="utf-8-sig", newline="") as f:
         rows = list(csv.DictReader(f))
 
     statements: list[str] = []
+    missing_dwg: list[str] = []
+    placeholders: list[str] = []
     for row in rows:
         mfg = _sql_esc(row.get("MFG", "").upper())
         cat = _sql_esc(row.get("CAT", "").upper())
@@ -313,7 +372,12 @@ def seed_footprint_mdb(fp_mdb: Path, fp_csv: Path, panel_dir: Path) -> dict[str,
         if not mfg or not cat:
             continue
         blknam = _sql_esc(f"PNL_{mfg.replace(' ', '_')}_{cat}".replace("-", "_"))
-        _build_panel_footprint_dwg_if_missing(panel_dir, mfg, blknam, row)
+        if not (panel_dir / "CUSTOM" / mfg / f"{blknam}.dwg").exists():
+            if not placeholder:
+                missing_dwg.append(f"CUSTOM/{mfg}/{blknam}.dwg")
+                continue
+            _build_panel_footprint_dwg_if_missing(panel_dir, mfg, blknam, row)
+            placeholders.append(f"CUSTOM/{mfg}/{blknam}.dwg")
         rel_blk = _sql_esc(f"CUSTOM/{mfg}/{blknam}")
         desc = _sql_esc(f"{w}x{h}mm {mnt}")
         statements.append(f"DELETE FROM [{mfg}] WHERE CATALOG='{cat}'")
@@ -338,8 +402,8 @@ foreach ($sql in $stmts) {{
 $conn.Close()
 Write-Output $applied
 """
-    applied = int(_run_ps_odbc(ps) or "0")
-    return {"footprint_rows": len(rows), "sql_statements": applied}
+    applied = int(_run_ps_odbc(ps) or "0") if statements else 0
+    return {"footprint_rows": len(rows), "sql_statements": applied, "missing_dwg": missing_dwg, "placeholders": placeholders}
 
 
 def verify_plc_codes(plc_mdb: Path, plc_csv: Path) -> dict[str, list[str]]:
@@ -376,11 +440,13 @@ $conn.Close()
 
 
 def build_custom_iec_schematic_symbols(iec_dir: Path) -> list[str]:
-    """Compile dedicated ACADE schematic symbols (VG1_PSU_24V, VU1_VFD_3P, VA4_NET_BOX, VK1_SAFE) into Libs\\iec-60617\\."""
+    """PLACEHOLDER black-box symbols (VG1_PSU_24V, VU1_VFD_3P, VA4_NET_BOX, VK1_SAFE) into <project>/Libs_Custom/iec-60617.
+
+    Existing blocks are never overwritten (a reviewed AESYMBUILDER version wins). New ones carry PLACEHOLDER=1.
+    """
     import ezdxf
 
-    if not iec_dir.exists():
-        return []
+    iec_dir.mkdir(parents=True, exist_ok=True)
 
     specs = [
         {
@@ -440,6 +506,8 @@ def build_custom_iec_schematic_symbols(iec_dir: Path) -> list[str]:
     built: list[str] = []
     for sp in specs:
         out_dwg = iec_dir / f"{sp['name']}.dwg"
+        if out_dwg.exists():
+            continue
         tmp_dxf = iec_dir / f"{sp['name']}_tmp.dxf"
         doc = ezdxf.new("R2018", setup=True)
         doc.header["$INSUNITS"] = 4
@@ -467,6 +535,7 @@ def build_custom_iec_schematic_symbols(iec_dir: Path) -> list[str]:
             ("FAMILY", (4.0, 13.0), sp["family"], 1.5, 1),
             ("XREF", (4.0, -5.0), "", 1.7, 0),
             ("RATING1", (4.0, h / 2.0 - 8.0), "", 1.6, 0),
+            ("PLACEHOLDER", (4.0, 16.0), "1", 1.5, 1),
         ]
         for tag, pos, val, ht, flg in core:
             msp.add_attdef(tag, insert=pos, text=val, height=ht, dxfattribs={"layer": "TAGS", "style": "VN_ARIAL", "flags": flg})
@@ -494,24 +563,47 @@ def build_custom_iec_schematic_symbols(iec_dir: Path) -> list[str]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Seed ACADE 2027 Access Databases (.mdb) from skill templates")
-    parser.add_argument("--aedata", type=Path, default=detect_aedata_dir(), help="Path to AeData\\en-US folder")
-    parser.add_argument("--panel-libs", type=Path, default=detect_panel_libs_dir(), help="Path to Libs\\panel folder")
-    parser.add_argument("--iec-libs", type=Path, default=detect_iec_libs_dir(), help="Path to Libs\\iec-60617 folder")
+    parser = argparse.ArgumentParser(description="Seed project-scoped ACADE databases (.mdb) from skill templates")
+    parser.add_argument("--project-dir", type=Path, required=True, help="Project folder containing the .wdp")
+    parser.add_argument("--aedata", type=Path, default=detect_aedata_dir(), help="AeData\\en-US folder (read-only source)")
+    parser.add_argument("--placeholder", action="store_true", help="Build PLACEHOLDER symbols/footprints for missing blocks")
     args = parser.parse_args()
 
-    cat_mdb = args.aedata / "Catalogs" / "default_cat.mdb"
-    fp_mdb = args.aedata / "Catalogs" / "footprint_lookup.mdb"
+    pdir = args.project_dir.resolve()
+    wdps = sorted(pdir.glob("*.wdp"))
+    if len(wdps) != 1:
+        raise SystemExit(f"FAIL-CLOSED: expected exactly one .wdp in {pdir}, found {len(wdps)}")
+    wdp = wdps[0]
+    libs_custom = pdir / "Libs_Custom"
+    iec_dir, panel_dir = libs_custom / "iec-60617", libs_custom / "panel"
+    panel_dir.joinpath("CUSTOM").mkdir(parents=True, exist_ok=True)
+    iec_dir.mkdir(parents=True, exist_ok=True)
+
+    cat_mdb = ensure_project_copy(args.aedata / "Catalogs" / "default_cat.mdb", pdir / f"{wdp.stem}_cat.mdb")
+    fp_mdb = ensure_project_copy(args.aedata / "Catalogs" / "footprint_lookup.mdb", pdir / f"{wdp.stem}_footprint_lookup.mdb")
     plc_mdb = args.aedata / "Plc" / "ace_plc.mdb"
 
-    cat_res = seed_catalog_mdb(cat_mdb, SKILL_DIR / "templates" / "catalog_master_seed.csv")
-    fp_res = seed_footprint_mdb(fp_mdb, SKILL_DIR / "templates" / "verified_footprints_catalog.csv", args.panel_libs)
-    sym_res = build_custom_iec_schematic_symbols(args.iec_libs)
+    cat_res = transactional_mdb(cat_mdb, lambda work: seed_catalog_mdb(work, SKILL_DIR / "templates" / "catalog_master_seed.csv"))
+    fp_res = transactional_mdb(
+        fp_mdb,
+        lambda work: seed_footprint_mdb(work, SKILL_DIR / "templates" / "verified_footprints_catalog.csv", panel_dir, args.placeholder),
+    )
+    sym_res = build_custom_iec_schematic_symbols(iec_dir) if args.placeholder else []
+    wdp_changed = prepend_wdp_search_paths(wdp, iec_dir, panel_dir)
     plc_res = verify_plc_codes(plc_mdb, SKILL_DIR / "templates" / "plc_io_import_template.csv")
 
-    print(json.dumps({"catalog": cat_res, "footprint": fp_res, "custom_symbols": sym_res, "plc": plc_res}, indent=2))
+    print(json.dumps({
+        "project_catalog": str(cat_mdb), "catalog": cat_res,
+        "project_footprint_lookup": str(fp_mdb), "footprint": fp_res,
+        "placeholder_symbols": sym_res, "wdp_search_paths_updated": wdp_changed, "plc": plc_res,
+    }, indent=2))
+    errors = []
     if plc_res["missing"]:
-        raise SystemExit(f"Missing PLC codes in ace_plc.mdb: {plc_res['missing']}")
+        errors.append(f"Missing PLC codes in ace_plc.mdb: {plc_res['missing']}")
+    if fp_res["missing_dwg"]:
+        errors.append(f"Footprint .dwg missing in {panel_dir} (place the manufacturer block or rerun with --placeholder): {fp_res['missing_dwg']}")
+    if errors:
+        raise SystemExit("FAIL-CLOSED: " + " | ".join(errors))
 
 
 if __name__ == "__main__":

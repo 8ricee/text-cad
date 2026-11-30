@@ -1,6 +1,6 @@
 # Quy chuẩn 12 Bảng Chú thích, Danh mục & Lệnh Xuất Báo cáo Tự động (ACADE)
 
-Tài liệu chuẩn hóa **cấu trúc cột**, **vị trí đặt trên trang giấy A3 (`420×297 mm`)**, **cỡ chữ** và **đường dẫn Ribbon / lệnh AutoCAD Electrical (`AEREPORT` → `Put on Drawing`)** cho toàn bộ 12 bảng chú thích trên **Sơ đồ Nguyên lý (Schematic)** và **Bản vẽ Thiết kế Tủ & Gia công Đồng (Panel Layout & Busbar)**.
+Tài liệu chuẩn hóa **cấu trúc cột**, **vị trí đặt trên trang giấy A3 (`420×297 mm`)**, **cỡ chữ** và **đường dẫn Ribbon / lệnh AutoCAD Electrical (`AESCHEMATICREPORT` → `Put on Drawing`)** cho toàn bộ 12 bảng chú thích trên **Sơ đồ Nguyên lý (Schematic)** và **Bản vẽ Thiết kế Tủ & Gia công Đồng (Panel Layout & Busbar)**.
 
 > **Nguyên tắc cốt lõi:** Tuyệt đối **không vẽ chay bằng `TABLE`/`TEXT` thủ công rời rạc** cho các bảng dữ liệu thiết bị, dây dẫn, cầu đấu và BOM. Phải sinh tự động từ cơ sở dữ liệu dự án thông qua lệnh Report của ACADE kèm file định dạng `.set` để tự động cập nhật khi sửa bản vẽ.
 
@@ -20,7 +20,7 @@ Tài liệu chuẩn hóa **cấu trúc cột**, **vị trí đặt trên trang g
   | 4 | `MÔ TẢ (VI)` | `ÁPTÔMÁT KHỐI (MCCB)` |
   | 5 | `STANDARD / TIÊU CHUẨN` | `IEC 60617 / IEC 81346-2` |
 - **Cách dựng chuẩn trong ACADE:**
-  1. Mở *Reports tab → Schematic → Reports* (`AEREPORT`) → chọn báo cáo `Components` để lọc ra đúng các nhóm `FAMILY` thực tế có xuất hiện trong dự án.
+  1. Mở *Reports tab → Schematic → Reports* (`AESCHEMATICREPORT`) → chọn báo cáo `Components` để lọc ra đúng các nhóm `FAMILY` thực tế có xuất hiện trong dự án.
   2. Chèn block tương ứng từ **Icon Menu** vào cột `SYMBOL` và **xóa/ẩn giá trị `TAG1`** (hoặc chuyển thành block tĩnh chỉ trên trang Legend để không bị tính lặp vào BOM).
 
 ### 2. Bảng Chữ viết tắt (`Abbreviations Table`) & Bảng Quy ước Màu dây (`Wire Color Legend`)
@@ -36,7 +36,7 @@ Tài liệu chuẩn hóa **cấu trúc cột**, **vị trí đặt trên trang g
 - **Cấu trúc cột chuẩn:**
   `TAG | DESCRIPTION (EN / VI) | RATING / SPEC (In, Icu, Coil V) | MFG | CAT | LOC`
 - **Đường dẫn & Lệnh ACADE sinh tự động:**
-  - Mở *Reports tab → Schematic → Reports* (`AEREPORT`) → chọn `Bill of Materials` → tích chọn **`Do current drawing only`** → nhấn **`Put on Drawing`** để đặt bảng tự động lên góc bản vẽ hiện hành.
+  - Mở *Reports tab → Schematic → Reports* (`AESCHEMATICREPORT`) → chọn `Bill of Materials` → tích chọn **`Do current drawing only`** → nhấn **`Put on Drawing`** để đặt bảng tự động lên góc bản vẽ hiện hành.
 
 ### 4. Bảng Chú thích Tiếp điểm Dưới Cuộn dây (`Contact Cross-Reference Table`)
 - **Vị trí đặt:** Tự động xuất hiện ngay **phía dưới mỗi cuộn dây** Contactor (`-K`), Rơ-le trung gian (`-KA`), Rơ-le thời gian (`-KT`).
@@ -59,7 +59,7 @@ Tài liệu chuẩn hóa **cấu trúc cột**, **vị trí đặt trên trang g
 
 ### 6. Chú thích Cơ cấu Cơ khí (`Mechanical Interlock & Actuator Callouts`)
 - **Khóa chéo cơ khí (`Mechanical Interlock` cho ATS, Sao–Tam giác):**
-  - Vẽ đường nét đứt (`Layer DASHED_BOX`, `0.15 mm`) nối giữa 2 cuộn dây hoặc 2 cực đóng cắt kèm ký hiệu **hai tam giác đối đỉnh (`▷◁`)** ở giữa và chữ chú thích `MECH. INTERLOCK / KHÓA CHÉO CƠ KHÍ` (dùng lệnh `AEINSERTCOMPONENT` → `Mechanical Interlock`).
+  - Vẽ đường nét đứt (`Layer DASHED_BOX`, `0.15 mm`) nối giữa 2 cuộn dây hoặc 2 cực đóng cắt kèm ký hiệu **hai tam giác đối đỉnh (`▷◁`)** ở giữa và chữ chú thích `MECH. INTERLOCK / KHÓA CHÉO CƠ KHÍ` (dùng lệnh `AECOMPONENT` → `Mechanical Interlock`).
 - **Cơ cấu thao tác đặc biệt:**
   - Tay quay kéo dài qua cửa tủ: Ghi chú `ROTARY HANDLE WITH DOOR INTERLOCK / TAY QUAY KHÓA LIÊN ĐỘNG CỬA`.
   - Nút dừng khẩn cấp: Ký hiệu đầu nấm có chốt giữ kèm ghi chú `LATCHING MUSHROOM HEAD, TURN TO RELEASE / NÚT NẤM ĐỎ CÓ CHỐT, XOAY NHẢ`.
@@ -75,7 +75,7 @@ Tài liệu chuẩn hóa **cấu trúc cột**, **vị trí đặt trên trang g
   | :---: | :---: | :--- | :--- | :---: | :--- | :---: | :---: |
   | `1` | `-Q1` | `MCCB 3P 250A 36kA` | `ÁPTÔMÁT KHỐI 3P 250A` | `SCHNEIDER` | `LV525333` | `1` | `+MAIN_PNL` |
 - **Đường dẫn & Lệnh ACADE sinh tự động:**
-  - Mở *Reports tab → Panel → Reports* → chọn `Bill of Materials` → bấm **`Format`** (`AEREPORTFORMAT`) nạp file [templates/panel_bom_bilingual.set](../templates/panel_bom_bilingual.set) → bấm **`Put on Drawing`**. Số thứ tự `ITEM` trong bảng sẽ tự động đồng bộ 100% với số `Balloon` (`AEBALLOON`) gắn trên hình chiếu thiết bị.
+  - Mở *Reports tab → Panel → Reports* → chọn `Bill of Materials` → bấm **`Format`** (`AEFORMATFILE`) nạp file [templates/panel_bom_bilingual.set](../templates/panel_bom_bilingual.set) → bấm **`Put on Drawing`**. Số thứ tự `ITEM` trong bảng sẽ tự động đồng bộ 100% với số `Balloon` (`AEBALLOON`) gắn trên hình chiếu thiết bị.
 
 ### 8. Bảng Biển tên & Nhãn Khắc Laser (`Nameplate Schedule`)
 - **Trang đặt:** Đặt ở góc dưới bên trái trang `07_panel_layout.dwg` (hoặc xuất kèm file [templates/nameplate_schedule.csv](../templates/nameplate_schedule.csv) gửi xưởng khắc Laser).
@@ -143,13 +143,13 @@ Tài liệu chuẩn hóa **cấu trúc cột**, **vị trí đặt trên trang g
 
 | Loại Bảng / Báo cáo | Đường dẫn Ribbon / Lệnh ACADE | Tùy chọn Báo cáo (`Report Name`) | File Định dạng / Tùy chọn Chèn |
 | :--- | :--- | :--- | :--- |
-| **Danh mục thiết bị từng trang** | *Reports tab → Schematic → Reports* (`AEREPORT`) | `Bill of Materials` (`Current drawing only`) | `Put on Drawing` (Góc dưới trái) |
-| **Bảng Tổng hợp Vật tư (Schematic BOM)** | *Reports tab → Schematic → Reports* (`AEREPORT`) | `Bill of Materials` (`Project-wide`) | Xuất `.xlsx` + `Put on Drawing` |
-| **Kiểm tra thiếu mã vật tư** | *Reports tab → Schematic → Reports* (`AEREPORT`) | `Missing Catalog Data` | Kiểm tra đạt `0 missing` trước khi xuất BOM |
-| **Bảng Vật tư Tủ / Balloon (`Panel BOM`)** | *Reports tab → Panel → Reports* | `Bill of Materials` | Nạp `templates/panel_bom_bilingual.set` qua `Report Format Setup` (`AEREPORTFORMAT`) → `Put on Drawing` |
+| **Danh mục thiết bị từng trang** | *Reports tab → Schematic → Reports* (`AESCHEMATICREPORT`) | `Bill of Materials` (`Current drawing only`) | `Put on Drawing` (Góc dưới trái) |
+| **Bảng Tổng hợp Vật tư (Schematic BOM)** | *Reports tab → Schematic → Reports* (`AESCHEMATICREPORT`) | `Bill of Materials` (`Project-wide`) | Xuất `.xlsx` + `Put on Drawing` |
+| **Kiểm tra thiếu mã vật tư** | *Reports tab → Schematic → Reports* (`AESCHEMATICREPORT`) | `Missing Catalog Data` | Kiểm tra đạt `0 missing` trước khi xuất BOM |
+| **Bảng Vật tư Tủ / Balloon (`Panel BOM`)** | *Reports tab → Panel → Reports* | `Bill of Materials` | Nạp `templates/panel_bom_bilingual.set` qua `Report Format Setup` (`AEFORMATFILE`) → `Put on Drawing` |
 | **Bảng Biển tên (`Nameplate Schedule`)** | *Reports tab → Panel → Reports* | `Nameplate` | Xuất CSV theo `templates/nameplate_schedule.csv` + `Put on Drawing` |
 | **Bảng Đấu nối Cầu đấu (`Terminal Plan`)** | *Panel tab → Terminal Footprints → Editor* (`AETSE`) | `Terminal Plan` / `Terminal Numbers` | `Insert` (Tabular Terminal Strip) trên trang `09_terminal_and_cable_list.dwg` |
-| **Danh sách Dây đấu nối (`Wire List`)** | *Reports tab → Schematic → Reports* (`AEREPORT`) | `From/To` (Lọc theo `+MAIN_PNL` / `+DOOR`) | `Put on Drawing` hoặc xuất `.xlsx` (hiện đủ `Color` + `Size`) |
-| **Danh sách Cáp hiện trường (`Cable List`)** | *Reports tab → Schematic → Reports* (`AEREPORT`) | `Cable Summary` / `Cable From/To` | `Put on Drawing` trên trang `09_terminal_and_cable_list.dwg` |
+| **Danh sách Dây đấu nối (`Wire List`)** | *Reports tab → Schematic → Reports* (`AESCHEMATICREPORT`) | `From/To` (Lọc theo `+MAIN_PNL` / `+DOOR`) | `Put on Drawing` hoặc xuất `.xlsx` (hiện đủ `Color` + `Size`) |
+| **Danh sách Cáp hiện trường (`Cable List`)** | *Reports tab → Schematic → Reports* (`AESCHEMATICREPORT`) | `Cable Summary` / `Cable From/To` | `Put on Drawing` trên trang `09_terminal_and_cable_list.dwg` |
 | **Xuất hàng loạt mọi báo cáo** | *Reports tab → Schematic → Automatic Reports* | Nhóm báo cáo `.rgf` | Tự động cập nhật/xuất toàn bộ báo cáo 1 lượt |
-| **Bảng Tiếp điểm dưới cuộn dây** | *Project Properties → Cross-References → Graphical Format* | `Component Cross-Reference` (`AECROSSREF`) | Tự động cập nhật qua *Project-Wide Update/Retag* (`AERETAG`) |
+| **Bảng Tiếp điểm dưới cuộn dây** | *Project Properties → Cross-References → Graphical Format* | `Component Cross-Reference` (`AEXREF`) | Tự động cập nhật qua *Project-Wide Update/Retag* (`AEPROJUPDATE`) |

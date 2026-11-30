@@ -16,7 +16,7 @@ Skill quy chuẩn toàn diện cho **Thiết kế Sơ đồ Nguyên lý Điện*
 
 ---
 
-## ⛔ 11 RÀNG BUỘC CẤM TUYỆT ĐỐI CHO AGENT (HARD GUARDRAILS — FAIL-CLOSED)
+## ⛔ 17 RÀNG BUỘC CẤM TUYỆT ĐỐI CHO AGENT (HARD GUARDRAILS — FAIL-CLOSED)
 
 1. **Cấm đặt Khung tên / Viền A3 trong `Model Space`:** `TITLE_BLOCK_A3_BILINGUAL` và viền ISO 5457 bắt buộc nằm 100% ở `Paper Space Layout ISO_A3` (`$TILEMODE=0`).
 2. **Cấm cắt thiếu pha 3P+N+PE:** Mọi động cơ/biến tần 3 pha bắt buộc dùng `poles=3` (kèm nét đứt cơ khí `LINK`) hoặc `acade_insert_verified_circuit`; cấm lắp CB 1 cực trên `L1`.
@@ -24,11 +24,17 @@ Skill quy chuẩn toàn diện cho **Thiết kế Sơ đồ Nguyên lý Điện*
 4. **Cấm điền sai họ Block ACADE (`Family`):** `U/G/A` (VFD, PSU, PLC/Transmitter) chỉ dùng `VU1_VFD_3P` / `VG1_PSU_24V` / `VA1_*` / `HP1*`, cấm dùng `VCR1`/`HCR1`.
 5. **Cấm dùng `Child` thay `Parent`:** Thiết bị độc lập bắt buộc dùng `V*1*`/`H*1*` (Parent `PAR1_CHLD2=1`), cấm dùng `V*2*`/`H*2*` nếu không có Parent cùng `TAG1`.
 6. **Cấm để hở tải 1 chân hoặc đâm dây xuyên ký hiệu:** Luôn vẽ dây trước, chèn ký hiệu sau để ACADE tự cắt dây; tải `DO`/cuộn hút phải khép kín về `0VDC` (`CTRL_0VDC_BUWH_0.75`).
-7. **Cấm dùng `ezdxf` vẽ Sơ đồ nguyên lý hoặc gõ cứng `BOM`/`Wire List`:** `ezdxf` chỉ dùng cho CAM Busbar DXF (`08_busbar_fabrication`); bảng biểu phải sinh từ `.mdb`.
-8. **Cấm bịa kích thước Footprint hoặc để trống `MFG`/`CAT`:** Footprint phải tồn tại trong `Libs\panel\CUSTOM` hoặc `verified_footprints_catalog.csv` (Fail-Closed).
+7. **Cấm dùng `ezdxf` vẽ Sơ đồ nguyên lý hoặc gõ cứng `BOM`/`Wire List`:** `ezdxf` chỉ dùng cho CAM Busbar DXF (`08_busbar_fabrication`); bảng biểu phải sinh từ `.mdb`. Ngoại lệ duy nhất là khối **PLACEHOLDER** theo Ràng buộc 12.
+8. **Cấm bịa kích thước Footprint hoặc để trống `MFG`/`CAT`:** Block Footprint phải tồn tại trong `<project>\Libs_Custom\panel\CUSTOM` (hoặc `Libs\panel\CUSTOM` dùng chung, chỉ đọc) và kích thước trong `verified_footprints_catalog.csv` phải lấy từ datasheet (Fail-Closed).
 9. **Cấm bỏ qua `SPARE` / Dự phòng (20–30%):** Mọi tủ PLC bắt buộc chừa tối thiểu 20% kênh `SPARE` kéo sẵn ra cầu đấu dự phòng, và 1–2 nhánh MCB/feeder dự phòng trên Sơ đồ động lực.
-10. **Cấm xuất bản nếu Gatekeeper `v3.3` (`acade_electrical_audit`) trả về bất kỳ lỗi nào (`passed = false`):** Bắt buộc sửa sạch 19 chỉ số về `0` **và** `dwgs_inspected == dwgs_expected` (số sheet trong `.wdp`) trước khi bàn giao. Gatekeeper không tìm thấy `accoreconsole.exe` hoặc không mở được sheet nào = **FAIL**, không phải "bỏ qua".
+10. **Cấm xuất bản nếu Gatekeeper `v3.4` (`acade_electrical_audit`) trả về bất kỳ lỗi nào (`passed = false`):** Bắt buộc sửa sạch 20 chỉ số về `0` **và** `dwgs_inspected == dwgs_expected` (số sheet trong `.wdp`) trước khi bàn giao. Gatekeeper không tìm thấy `accoreconsole.exe` hoặc không mở được sheet nào = **FAIL**, không phải "bỏ qua".
 11. **Cấm tự định nghĩa lại quy ước dự án:** Định dạng Tag, số dây, vùng Khung tên, Safe Zone, Profile màu và tên Layer **chỉ được lấy từ mục §0** bên dưới. Chạy [scripts/check_conventions.py](scripts/check_conventions.py) (exit `0`) **trước** khi dựng mạch và **trước** Gatekeeper.
+12. **Hình học sinh bằng `ezdxf` chỉ là PLACEHOLDER:** Symbol, Footprint, Panel Layout do script sinh ra chỉ được tạo khi chạy với cờ `--placeholder` (`seed_acade_databases.py`, `demo_conveyor_weighing_station.py`) hoặc `allow_placeholder=true` (`acade_sync_panel_footprints`). Block mang thuộc tính ẩn `PLACEHOLDER=1`, chỉ được ghi vào `<project>\Libs_Custom\` (thư mục này đứng **đầu** `+[1]` / `+[3]` của `.wdp`), **cấm** ghi vào `Libs\iec-60617` hay `Libs\panel` gốc của Autodesk. Gatekeeper báo `placeholder_blocks > 0` cho tới khi block được mở bằng `AESYMBUILDER`, kiểm tra, xóa attribute `PLACEHOLDER` và lưu lại.
+13. **Cấm ghi vào CSDL dùng chung toàn máy:** Không upsert vào `AeData\Catalogs\default_cat.mdb` / `footprint_lookup.mdb`. Dữ liệu dự án nằm trong **catalog riêng của dự án** `<project>\<tên .wdp>_cat.mdb` và `<project>\<tên .wdp>_footprint_lookup.mdb`; mọi lần ghi phải qua bản sao + backup (`seed_acade_databases.py` đã làm việc này).
+14. **Cấm sửa tay Scratch Database `<project>.mdb`:** Đây là CSDL tạm ACADE tự sinh; chỉ đọc (Gatekeeper) hoặc làm mới bằng `AEREBUILDDB`.
+15. **Cấm thao tác trên bản vẽ không thuộc `.wdp` đang Active:** Mở/tạo sheet qua Project Manager (hoặc `acade_project_init`); file `.dwg` ngoài dự án không có trong Scratch DB nên mọi tag, cross-reference và báo cáo đều sai.
+16. **Cấm `EXPLODE`/`BURST` mọi block ACADE:** Áp dụng cho symbol, **footprint**, **title block** và `WD_M`. Cấm sửa `WD_M` bằng `ATTEDIT`/`-ATTEDIT` thường; chỉ sửa qua *Drawing Properties*. Sau khi đổi *Project Properties*, cập nhật lại toàn bộ sheet bằng `AEPROJUPDATE` (mục *Drawing Properties* + *Title Block*).
+17. **Cấm tự "lùi" sang `ezdxf` khi MCP `autocad-direct` không phản hồi:** Nếu không gọi được tool MCP (AutoCAD chưa chạy, Add-in `Agy.AutoCadBridge` chưa nạp, Named Pipe lỗi), Agent phải **dừng và báo** người dùng, không tự vẽ thay bằng script.
 
 ---
 
@@ -62,6 +68,15 @@ SPARE_MIN_RATIO   = 0.20
 | `NEUTRAL_ONLY_COLORS` | `BU`/`LBU` chỉ dành cho dây `N` (IEC 60204-1 §13.2.3). Điều khiển/tín hiệu DC dùng `DBU`. | Layer `SIG_*`, `CTRL_*` |
 | `SPARE_MIN_RATIO` | Mỗi module PLC: số dòng `SPARE` / tổng dòng ≥ 20 %. | `plc_io_import_template.csv` |
 
+### Phụ thuộc bắt buộc (Dependencies)
+
+| Thành phần | Phiên bản / Vị trí | Cách cấu hình |
+| :--- | :--- | :--- |
+| AutoCAD Electrical | 2027 (đã thử); các bản 2024+ cùng API `c:wd_*` | `accoreconsole.exe` tự dò trong `Program Files\Autodesk\AutoCAD 20xx`, ghi đè bằng `ACCORE_PATH` |
+| MCP `autocad-direct` | `mcp_servers/autocad_mcp_server.py` trong repo này (tool schema định nghĩa ngay trong file, mảng `TOOLS`) | Tự tìm Skill tại `../skills/autocad-electrical`; ghi đè bằng `ACADE_SKILL_ROOT`. Xuất lại file JSON schema cho client: `python autocad_mcp_server.py --dump-schemas <thư mục>` |
+| Add-in `Agy.AutoCadBridge` | `addins/autocad/` (.NET 10, Named Pipe) | Nạp vào AutoCAD trước khi gọi MCP |
+| Python | 3.10+; `ezdxf` chỉ cần cho busbar CAM và chế độ `--placeholder` | — |
+
 ---
 
 ## 🧭 Tài liệu Chuyên sâu theo Nhiệm vụ (References)
@@ -82,6 +97,7 @@ Khi thực hiện thiết kế, tính toán hoặc kiểm tra từng loại tủ
 | **Tủ điều khiển trung tâm & động cơ (MCC/PLC), Tủ chiếu sáng (LP)** | [references/control-and-lighting-panels.md](references/control-and-lighting-panels.md) |
 | **Tủ chuyển nguồn tự động (ATS), Tủ tụ bù (PFC)** | [references/ats-and-pfc-panels.md](references/ats-and-pfc-panels.md) |
 | **Tủ phòng cháy chữa cháy (PCCC / Fire Pump)** | [references/fire-fighting-pccc-panels.md](references/fire-fighting-pccc-panels.md) |
+| **Tên lệnh `AE*` đã xác minh với Autodesk Help (bắt buộc tra trước khi viết lệnh vào tài liệu/script)** | [references/acade-command-reference.md](references/acade-command-reference.md) |
 
 ---
 
@@ -91,7 +107,7 @@ Khi thực hiện thiết kế, tính toán hoặc kiểm tra từng loại tủ
 2. **Đặt tên file `.dwg` chuẩn ASCII (đồng bộ 100% với danh mục hồ sơ & `cad-project-naming`):** Không gắn hậu tố `_R00` lên file đang làm việc; dùng tiền tố số trang + mã dự án (`01_cover_and_index.dwg` hoặc `[SheetNo]_[ProjectCode]-[Discipline]-[DocType]-[Description].dwg`, VD: `07_BW500-EL-LAY-MainControlPanel.dwg`). Chỉ gắn `_R[XX]` lên bản phát hành tĩnh trong `03_Issued_PDF/`.
 3. **Hệ thống Tham chiếu Vị trí (`X-Zones` chuẩn IEC) & Quản lý Thay đổi (`ECO / Mark-Verify / Retag`)**:
    - Trong *Drawing Properties → Drawing Format*, chọn **X-Zones** (chia cột `0..9` hoặc `1..8` theo chiều ngang chuẩn IEC) để **Cross-Reference** hiển thị chuẩn `/Trang.Cột` (VD: `/04.3`).
-   - Khi thay đổi thiết kế hoặc thêm/xóa trang, bắt buộc tuân thủ quy trình **`Mark/Verify DWGs` → `Project-wide Update/Retag` (`AERETAG`) → `Title Block Update` (`AEUPDATETITLEBLOCK`)** theo [references/project-lifecycle-plc-and-3d-sync.md](references/project-lifecycle-plc-and-3d-sync.md).
+   - Khi thay đổi thiết kế hoặc thêm/xóa trang, bắt buộc tuân thủ quy trình **`Mark/Verify DWGs` → `Project-wide Update/Retag` (`AEPROJUPDATE`) → `Title Block Update` (`AEUPDATETITLEBLOCK`)** theo [references/project-lifecycle-plc-and-3d-sync.md](references/project-lifecycle-plc-and-3d-sync.md).
 
 ---
 
@@ -99,9 +115,9 @@ Khi thực hiện thiết kế, tính toán hoặc kiểm tra từng loại tủ
 
 1. **Thống nhất chuẩn ký hiệu**: Dùng duy nhất **1 hệ tiêu chuẩn** cho toàn dự án (mặc định **IEC-60617** hoặc **IEC** theo chiều dọc). Cấm trộn lẫn JIC và IEC.
 2. **Tuân thủ Block từ Icon Menu, API `c:wd_*` & Cấm Tuyệt đối Giả lập bằng `ezdxf`:**
-   - 100% thiết bị sơ đồ nguyên lý phải chèn từ thư viện thật **`Libs\iec-60617\*.dwg`** qua **Icon Menu** (`AEINSERTCOMPONENT`) hoặc API AutoLISP **`(c:wd_insym2)`** (`acade_insert_schematic_symbol`). **Cấm `EXPLODE`** block thiết bị và **cấm tuyệt đối** dùng `ezdxf` / `autocad_draw_entities` vẽ hình chữ nhật giả lập (`ACADE_DEV_*`), vẽ `CIRCLE` trần làm Motor/Đèn/Cầu đấu, hoặc gộp 2 thiết bị (`-Q2` & `-K1`) vào chung 1 block (`1 Thiết bị = 1 Tag` chuẩn IEC 81346).
-   - **Tự động hóa dựng mạch & sửa hàng loạt:** Sử dụng **`Circuit Builder` (`AECIRCUITBUILDER`)**, **5 cụm mạch mẫu `User Circuits`** (`DOL`, `Y-Δ`, `VFD`, `24VDC PELV`, `Safety 3SK1`), **`Copy Circuit` (`AECOPYCIRCUIT`)**, **`Scoot` (`AESCOOT`)**, **`Swap/Update Block` (`AESWAPBLOCK`)** và chu trình **`Export / Update from Spreadsheet` (`AEEXPORT` / `AEIMPORT`)** theo [references/project-lifecycle-plc-and-3d-sync.md](references/project-lifecycle-plc-and-3d-sync.md).
-   - Liên kết chặt chẽ cặp **Parent (`TAG1`) ↔ Child (`TAG2`)** giữa cuộn dây và tiếp điểm phụ; kiểm tra số lượng tiếp điểm thực tế qua `_PINLIST` và hiển thị tự động bảng **`Graphical Cross-Reference`** (`AECROSSREF`) ngay dưới cuộn dây (cấm kẻ bảng Cross-Ref giả bằng `TEXT` cứng).
+   - 100% thiết bị sơ đồ nguyên lý phải chèn từ thư viện thật **`Libs\iec-60617\*.dwg`** qua **Icon Menu** (`AECOMPONENT`) hoặc API AutoLISP **`(c:wd_insym2)`** (`acade_insert_schematic_symbol`). **Cấm `EXPLODE`** block thiết bị và **cấm tuyệt đối** dùng `ezdxf` / `autocad_draw_entities` vẽ hình chữ nhật giả lập (`ACADE_DEV_*`), vẽ `CIRCLE` trần làm Motor/Đèn/Cầu đấu, hoặc gộp 2 thiết bị (`-Q2` & `-K1`) vào chung 1 block (`1 Thiết bị = 1 Tag` chuẩn IEC 81346).
+   - **Tự động hóa dựng mạch & sửa hàng loạt:** Sử dụng **`Circuit Builder` (`AECIRCBUILDER`)**, **5 cụm mạch mẫu `User Circuits`** (`DOL`, `Y-Δ`, `VFD`, `24VDC PELV`, `Safety 3SK1`), **`Copy Circuit` (`AECOPYCIRCUIT`)**, **`Scoot` (`AESCOOT`)**, **`Swap/Update Block` (`AESWAPBLOCK`)** và chu trình **`Export / Update from Spreadsheet` (*Export to Spreadsheet* / `AEIMPORTSS`)** theo [references/project-lifecycle-plc-and-3d-sync.md](references/project-lifecycle-plc-and-3d-sync.md).
+   - Liên kết chặt chẽ cặp **Parent (`TAG1`) ↔ Child (`TAG2`)** giữa cuộn dây và tiếp điểm phụ; kiểm tra số lượng tiếp điểm thực tế qua `_PINLIST` và hiển thị tự động bảng **`Graphical Cross-Reference`** (`AEXREF`) ngay dưới cuộn dây (cấm kẻ bảng Cross-Ref giả bằng `TEXT` cứng).
    - **Tách bạch Mạch Động lực (3P), Mạch Điều khiển (`Parent/Child` — Ký tự thứ 4 `1` vs `2`) & Cấm mượn Cuộn Rơ-le `VCR1`/`HCR1` sai họ thiết bị:**
      - **Ký tự thứ 4 của tên Block ACADE quyết định `Parent` (`1` -> `TAG1`) hay `Child` (`2` -> `TAG2`):** Cấm tuyệt đối truyền `TAG1` vào block `Child` (VD: cấm dùng `VMS2NA13F` cho MPCB chính vì ký tự thứ 4 là `2`; bắt buộc dùng `Parent` như `VCB11Q13` hoặc `VMS1NA21F`).
      - **Cấm tuyệt đối dùng cuộn rơ-le `VCR1`/`HCR1` để giả làm Biến tần (`-U*`), Bộ nguồn (`-G*`) hoặc PLC/Switch/HMI (`-A*`):** Bắt buộc dùng symbol chuyên dụng đúng họ IEC 60617 đã biên dịch sẵn trong `Libs\iec-60617\`: **`VU1_VFD_3P`** cho Biến tần (`-U*`), **`VG1_PSU_24V`** cho Bộ nguồn 24VDC (`-G*`), **`VA4_NET_BOX`** cho Switch PROFINET / HMI (`-A*`), **`VA1_WEIGH_TRANS`** cho bộ cân Load cell, và **`HP1W--L` / `HP1WA-D`** cho PLC I/O.
@@ -109,6 +125,7 @@ Khi thực hiện thiết kế, tính toán hoặc kiểm tra từng loại tủ
        - **Cấm tuyệt đối vẽ MPCB/MCCB/MCB/Cầu chì/Contactor 3 pha chỉ gắn vào 1 dây pha `L1` rồi để `L2, L3` nối thẳng tắt từ lưới xuống động cơ!** Khi dùng `acade_insert_schematic_symbol`, bắt buộc truyền **`poles=3, pole_spacing=10.0`** cho thiết bị 3 pha (`VCB11Q13` -> tự ghép 3 cực `VCB11Q13 + 2×VCB21Q13` kèm nét đứt cơ khí `LINK` cắt đứt cả 3 dây `L1, L2, L3`; `VCR21` -> tự ghép 3 cực động lực; `VFU1` -> tự ghép `VFU1 + 2×VFU2`), và **`poles=2`** cho MCB 2P bảo vệ nguồn `L+N` (`-Q3`). Khuyến nghị ưu tiên gọi **`acade_insert_verified_circuit`** (`BUS_3PH_N_PE`, `DOL_3P`, `VFD_3P`, `PSU_24VDC_PELV`) để dựng mạch chuẩn không thể sai nguyên lý.
        - **Đấu nối đúng chân Động cơ 3 pha (`VMO13`) & Nguồn `24VDC PELV` (`VG1_PSU_24V`):**
          - `VMO13` có 3 chân pha ở phía trên (`(-6.4, +3.9)`, `(0, +7.5)`, `(+6.4, +3.9)`) và **chân thứ 4 ở đáy `(0, -7.5)` (`X8TERM04`) là chân tiếp địa vỏ `PE`!** Cấm tuyệt đối đặt cầu đấu hay đấu dây `PE` chạm vào đường dây pha `L3`!
+         - **Động cơ 6 đầu dây cho Sao–Tam giác (`VMO1_YD6`, chưa có trong thư viện — dựng bằng `AESYMBUILDER` vào `<project>\Libs_Custom\iec-60617`):** ký hiệu đầu dây theo IEC 60034-8. Hàng trên `U1` / `V1` / `W1` = `X2TERM01..03` tại `(-10, +7.5)`, `(0, +7.5)`, `(+10, +7.5)`; hàng dưới `W2` / `U2` / `V2` = `X8TERM04..06` tại `(-10, -7.5)`, `(0, -7.5)`, `(+10, -7.5)`; `PE` = `X1TERM07` tại `(+14, 0)`. Đấu Tam giác: `U1–W2`, `V1–U2`, `W1–V2` (qua `-K*D`); điểm Sao: nối tắt `U2–V2–W2` (qua `-K*S`). Có block này rồi mới viết lại phần nối dây của `STAR_DELTA_3P` và bỏ khóa trong MCP.
          - Bộ nguồn `24VDC` (`VG1_PSU_24V`) bắt buộc nhận `L1 + N` qua `MCB 2P` ở chân trên (`L1, N`) + `PE`, và xuất `+24VDC` / `0VDC` cách ly hoàn toàn ở chân dưới, kèm cầu nối đất bảo vệ **`0VDC -> PE` (`Grounded PELV` theo IEC 60204-1)**. **Cấm tuyệt đối kéo thẳng dây Trung tính xoay chiều `N (PWR_N_*)` sang làm dây `0VDC (CTRL_0VDC_*)`!**
 
 ---
@@ -144,15 +161,15 @@ Khi thực hiện thiết kế, tính toán hoặc kiểm tra từng loại tủ
 2. **Định dạng Đánh số dây (`AEWIRENO` / Block `WD_WN*`) & Điểm nối nhánh (`WD_DOT`)**:
    - Đánh số dây tự động bằng lệnh **`AEWIRENO`** (sinh block `WD_WN*`, **cấm gõ số dây bằng `TEXT` tĩnh**) theo `§0 WIRE_FORMAT` (`%S%N`, VD: `0401`, `0402`).
    - Dùng **Fixed Wire Numbers** cho các thanh nguồn chung xuyên trang (`L1`, `L2`, `L3`, `N`, `PE`, `+24VDC`, `0VDC`, `L_220VAC`, `N_220VAC`). Mọi ngã ba đấu nối bắt buộc chèn block **`WD_DOT`** hoặc **Angled Tee**.
-3. **Cáp nhiều lõi & Giáp chống nhiễu (`Cable Markers` – `AEMARKER` & `AESHIELD`)**:
+3. **Cáp nhiều lõi & Giáp chống nhiễu (`Cable Markers` – `AECABLEMARKER` & `AESHIELD`)**:
    - Gắn Cable Marker (`-W1`, `-W2`) cho cáp động lực và cáp điều khiển đi từ cầu đấu tủ ra thiết bị ngoài hiện trường (`+FIELD`) để xuất **Cable From/To Report**.
    - Dùng ký hiệu **Shield (`AESHIELD`)** cho cáp bọc giáp; tuân thủ nghiêm ngặt quy tắc **nối đất giáp 2 đầu $360^\circ$ cho cáp động cơ VFD** vs **nối đất giáp 1 đầu duy nhất tại tủ cho cáp Analog `4–20mA` / Load cell / RS-485** (tránh Ground Loop) theo [references/control-and-lighting-panels.md](references/control-and-lighting-panels.md).
-4. **Liên kết xuyên trang**: Bắt buộc chèn cặp **Source Arrow (`HA1S1` / `AESRCARROW`)** và **Destination Arrow (`HA1D3` / `AEDESTARROW`)** khớp `SIGCODE` (cấm vẽ thanh nguồn cụt 2 đầu chỉ ghi `TEXT`).
+4. **Liên kết xuyên trang**: Bắt buộc chèn cặp **Source Arrow (`HA1S1` / `AESOURCE`)** và **Destination Arrow (`HA1D3` / `AEDESTINATION`)** khớp `SIGCODE` (cấm vẽ thanh nguồn cụt 2 đầu chỉ ghi `TEXT`).
 5. **PLC I/O, Tín hiệu Tinh xảo (Load cell, Encoder, 4–20mA) & Mạng Truyền thông (`PROFINET`, `Modbus RTU`)**:
    - Với S7-1500: `Slot 0` = PS, `Slot 1` = CPU, module I/O bắt đầu từ **`Slot 2`**; mã module phải tồn tại trong **`ace_plc.mdb`** (nạp trước bằng [scripts/seed_acade_databases.py](scripts/seed_acade_databases.py)). Mạch dừng khẩn `E-STOP` 2 kênh qua **Safety Relay** hoặc module **F-DI (`PROFIsafe` dùng nguồn xung kiểm tra `VS0/VS1`)** theo [templates/plc_io_import_template.csv](templates/plc_io_import_template.csv).
-   - Trong file CSV của **`Spreadsheet to PLC I/O Utility`** (`AEPLCIO` / `acade_build_plc_from_csv`), vì các nhánh dây PLC I/O nằm ngang (`Horizontal Rungs`), linh kiện ngoại vi trên nhánh ngang dùng họ **`H*` ngang** (`HPB11`, `HSW11`, `HSW12`, `HPX1`, `HCR1`, `HLT1A`, `HSV1`; công cụ MCP tự động ánh xạ `V* -> H*`), bắt buộc đi qua cầu đấu trung gian `ht0001` (`-X2`/`-X3`) và **khép kín mạch 100% về thanh nguồn chung bên trái** (`+24VDC` cho ngõ vào `DI`, **`0VDC` `CTRL_0VDC_BUWH_0.75` kèm mũi tên `HA1D3`** cho ngõ ra `DO` nuôi tải 2 đầu dây) — **tuyệt đối không để hở 1 chân tải hoặc điền tên giả `PLC_DI_16` vào cột `BLOCK`**. Tiếp điểm phụ của thiết bị đã có Parent (VD: rơ-le an toàn `-K_SAF1` = `VK1_SAFE`) dùng block **Child** (`VCR21`, `VPB22`; ký tự thứ 4 = `2`) và được gán vào `TAG2`. Kênh dự phòng ghi `TAG = SPARE`, để trống `BLOCK` (MCP tự kéo ra cầu đấu dự phòng); mỗi module phải đạt `§0 SPARE_MIN_RATIO`.
+   - Trong file CSV của **`Spreadsheet to PLC I/O Utility`** (`AESS2PLC` / `acade_build_plc_from_csv`), vì các nhánh dây PLC I/O nằm ngang (`Horizontal Rungs`), linh kiện ngoại vi trên nhánh ngang dùng họ **`H*` ngang** (`HPB11`, `HSW11`, `HSW12`, `HPX1`, `HCR1`, `HLT1A`, `HSV1`; công cụ MCP tự động ánh xạ `V* -> H*`), bắt buộc đi qua cầu đấu trung gian `ht0001` (`-X2`/`-X3`) và **khép kín mạch 100% về thanh nguồn chung bên trái** (`+24VDC` cho ngõ vào `DI`, **`0VDC` `CTRL_0VDC_BUWH_0.75` kèm mũi tên `HA1D3`** cho ngõ ra `DO` nuôi tải 2 đầu dây) — **tuyệt đối không để hở 1 chân tải hoặc điền tên giả `PLC_DI_16` vào cột `BLOCK`**. Tiếp điểm phụ của thiết bị đã có Parent (VD: rơ-le an toàn `-K_SAF1` = `VK1_SAFE`) dùng block **Child** (`VCR21`, `VPB22`; ký tự thứ 4 = `2`) và được gán vào `TAG2`. Kênh dự phòng ghi `TAG = SPARE`, để trống `BLOCK` (MCP tự kéo ra cầu đấu dự phòng); mỗi module phải đạt `§0 SPARE_MIN_RATIO`.
    - Thiết kế mạch Analog `4–20mA` (2-wire/4-wire), Load cell (6 dây có `SENSE+/S-`), Encoder vi sai và mạng `PROFINET` / `Modbus RTU RS-485` (Daisy-chain, điện trở đầu cuối `120 Ω` ở 2 đầu mút) theo [references/control-and-lighting-panels.md](references/control-and-lighting-panels.md).
-   - Đồng bộ 2 chiều qua bảng `I/O Assignment` dùng chung (`AEPLCIO` / `acade_build_plc_from_csv`) theo [references/project-lifecycle-plc-and-3d-sync.md](references/project-lifecycle-plc-and-3d-sync.md).
+   - Đồng bộ 2 chiều qua bảng `I/O Assignment` dùng chung (`AESS2PLC` / `acade_build_plc_from_csv`) theo [references/project-lifecycle-plc-and-3d-sync.md](references/project-lifecycle-plc-and-3d-sync.md).
 
 ---
 
@@ -176,9 +193,9 @@ Khi thực hiện thiết kế, tính toán hoặc kiểm tra từng loại tủ
 
 ## 6. Cầu đấu, Panel Layout, Tích hợp 3D Inventor, Gia công Busbar & Xuất PDF
 
-1. **Cầu đấu (`AETSE`)**: Chèn cầu đấu bằng block chuẩn **`HT0*` (không đổi số dây)** hoặc **`HT1*` / `VT1*` (cầu chì/dao cách ly có đổi số dây)** với thuộc tính `TAGSTRIP` + `TERM01` (**cấm vẽ vòng tròn `CIRCLE` + `TEXT` giả cầu đấu**); quản lý trong **Terminal Strip Editor** (`AETSE`), gộp tầng `Associate Terminals`, thiết lập Jumper/End Clamp và xuất **Terminal Plan** (`AETSP`).
-2. **Panel Layout (`AEFOOTPRINT`), Liên kết Schematic List, Liên kết 3D Inventor & Gia công Busbar**:
-   - **Đồng bộ bắt buộc từ `Schematic List` (`AEFOOTPRINT` / `acade_sync_panel_footprints`):** Mọi thiết bị có `LOC = +MAIN_PNL` và `+DOOR` trong Scratch Database `.mdb` của dự án phải được chèn Footprint 1:1 lên trang `07_panel_layout.dwg` qua ánh xạ `footprint_lookup.mdb` (mang thuộc tính `P_TAG1` liên kết trực tiếp với `TAG1` sơ đồ nguyên lý) và gắn **`AEBALLOON`** động (đảm bảo `Schematic vs Panel Discrepancy = 0`).
+1. **Cầu đấu (`AETSE`)**: Chèn cầu đấu bằng block chuẩn **`HT0*` (không đổi số dây)** hoặc **`HT1*` / `VT1*` (cầu chì/dao cách ly có đổi số dây)** với thuộc tính `TAGSTRIP` + `TERM01` (**cấm vẽ vòng tròn `CIRCLE` + `TEXT` giả cầu đấu**); quản lý trong **Terminal Strip Editor** (`AETSE`), gộp tầng `Associate Terminals`, thiết lập Jumper/End Clamp và xuất **Terminal Plan** (`AESCHEMATICREPORT` → *Terminal Plan*) và bảng cầu đấu dạng Table (`AETSEGENERATOR`).
+2. **Panel Layout (`AEFOOTPRINTSCH`), Liên kết Schematic List, Liên kết 3D Inventor & Gia công Busbar**:
+   - **Đồng bộ bắt buộc từ `Schematic List` (`AEFOOTPRINTSCH` / `acade_sync_panel_footprints`):** Mọi thiết bị có `LOC = +MAIN_PNL` và `+DOOR` trong Scratch Database `.mdb` của dự án phải được chèn Footprint 1:1 lên trang `07_panel_layout.dwg` qua ánh xạ `footprint_lookup.mdb` (mang thuộc tính `P_TAG1` liên kết trực tiếp với `TAG1` sơ đồ nguyên lý) và gắn **`AEBALLOON`** động (đảm bảo `Schematic vs Panel Discrepancy = 0`).
    - **Không vẽ hình chữ nhật trống rỗng đại khái làm Footprint thiết bị:** Bắt buộc lấy block/model thật `1:1 mm` của hãng theo [references/manufacturer-blocks-and-flatshot.md](references/manufacturer-blocks-and-flatshot.md):
      - **Dự án vẽ 2D trên ACADE:** Dùng `.dwg`/`.dxf` hãng (`Libs\panel\...` hoặc làm sạch bằng `OVERKILL`/`PURGE`) hoặc **`IMPORT` file `.stp`/`.step` → `FLATSHOT` (tắt nét khuất) → xóa khối 3D gốc → `OVERKILL` → `AESYMBUILDER` (*Panel Footprint*) → ánh xạ `footprint_lookup.mdb`**.
      - **Dự án hỗ trợ kiểm tra va chạm 3D (`Scene3D`):** Dùng kích thước thật từ `verified_footprints_catalog.csv` / `.step` để kiểm tra `3D Z-Clearance` và `AABB Clash`, nhưng bản vẽ `.dwg` phát hành vẫn phải chèn block Panel Footprint mang `P_TAG1`/`MFG`/`CAT` cho ACADE quản lý BOM.
@@ -193,7 +210,7 @@ Khi thực hiện thiết kế, tính toán hoặc kiểm tra từng loại tủ
      - **Tủ nhỏ ($\le 63\text{A}–100\text{A}$) dùng Cầu đấu động lực / Domino (`-X0: L1, L2, L3, N, PE`) + 1 thanh đồng `PE` nhỏ:** Không lắp hệ thanh cái đồng 3 pha + sứ đỡ cồng kềnh cho tủ điều khiển nhỏ.
      - **Tách biệt Thiết bị Gài Ray (`DIN Rail TS35`) vs Thiết bị Bắt Vít vào Tấm lắp (`Base-Mounted`):** Không vẽ thanh DIN Rail `TS35` chạy xuyên dưới đáy MCCB khối, Biến tần VFD hay PLC S7-1500 (dùng ray nhôm S7-1500 riêng).
      - **Máng cáp nhựa (`Wire Duct`) ghép chữ T sát mép (`Butt-Joint`):** Máng ngang cắt dừng ở mép trong máng dọc.
-   - **Liên kết Cơ–Điện 3D (`Autodesk Inventor Electromechanical Link` - `.emx`):** Khi dự án kết nối Inventor, khởi tạo file `.emx` thật bằng lệnh **`AEEMLINK`** của ACADE nối `.wdp` ↔ `.iam` (`RefDes ↔ TAG`, `Harness Pin ↔ TERMxx`). **Cấm tuyệt đối tự chế thẻ XML `.emx` giả lập bằng Python `ElementTree`.**
+   - **Liên kết Cơ–Điện 3D (`Autodesk Inventor Electromechanical Link` - `.emx`):** Khi dự án kết nối Inventor, khởi tạo file `.emx` thật bằng lệnh **`AEINVLINKSETUP`** của ACADE nối `.wdp` ↔ `.iam` (`RefDes ↔ TAG`, `Harness Pin ↔ TERMxx`). **Cấm tuyệt đối tự chế thẻ XML `.emx` giả lập bằng Python `ElementTree`.**
    - **Giới hạn đúng vai trò của `ezdxf` ([scripts/generate_busbar_dxf.py](scripts/generate_busbar_dxf.py)):** Chỉ dùng `ezdxf` cho **bản vẽ gia công cơ khí thanh cái 2D CAM (`08_busbar_fabrication`)** (tính `Bend Allowance` + lỗ `DIN 43673`), **tuyệt đối không bao giờ dùng `ezdxf` để dựng Sơ đồ nguyên lý (`01..06`, `09`) hay gõ cứng bảng `BOM` / `Wire List` / `Cross-Ref`.**
 3. **Tự động hóa Native ACADE qua MCP `autocad-direct` (`v3.0.0` — Named Pipe → In-Process `.NET 10` Add-in `Agy.AutoCadBridge` + `c:wd_*` AutoLISP API), Chống lỗi Font `?` Tiếng Việt & Xuất PDF**:
    - **Khởi tạo & Dựng mạch 100% Native Database (`.wdp` + `.dwg` + Scratch `.mdb`):**
@@ -208,7 +225,7 @@ Khi thực hiện thiết kế, tính toán hoặc kiểm tra từng loại tủ
        7. **`acade_run_reports_and_retag`**: Đánh số dây nút đẳng thế `%S%N`, đồng bộ `WD_M.SHEET` + `TITLE_BLOCK_A3_BILINGUAL` trong `PaperSpace` trên mọi trang và chạy `_AEREBUILDDB`.
        8. **`acade_place_db_reports_on_drawing`**: Truy vấn Scratch `.mdb` đặt bảng `AcDbTable` động trực tiếp lên `PaperSpace` (`TILEMODE=0`).
        9. **`acade_insert_cable_and_jumper`**: Chèn `Cable Marker` (`VW01`/`VW02`) và cầu đấu `ht0001` kèm XDATA Jumper.
-       10. **`acade_electrical_audit`**: Thực thi **Gatekeeper v3.3 (Electrical Netlist DRC + Motor PE + PINLIST Quota & Dup Pins + Cross-Sheet SIGCODE Domain DRC + Terminal + Layout Gatekeeper)** kiểm toán đồng thời `.mdb` và **mọi** `.dwg` trong `.wdp` (`project_dir` bắt buộc).
+       10. **`acade_electrical_audit`**: Thực thi **Gatekeeper v3.4 (Electrical Netlist DRC + Motor PE + PINLIST Quota & Dup Pins + Cross-Sheet SIGCODE Domain DRC + Terminal + Layout Gatekeeper)** kiểm toán đồng thời `.mdb` và **mọi** `.dwg` trong `.wdp` (`project_dir` bắt buộc).
    - **Bắt buộc cấu hình Font TrueType Unicode (`arial.ttf`, `isocpeur.ttf` hoặc `tahoma.ttf`) trên chuẩn `R2018 (UTF-8)`** cho Textstyle `Standard` / `WD_IEC` / `VN_ARIAL` (cấm để `txt.shx` gây lỗi `?` Tiếng Việt).
    - Ánh xạ Title Block bằng mẫu [templates/default_iec_bilingual.wdt](templates/default_iec_bilingual.wdt), chạy **`Title Block Update` (`AEUPDATETITLEBLOCK`)** đồng bộ toàn dự án và xuất gộp bằng **Publish → Plot Project to PDF**.
 
@@ -216,11 +233,25 @@ Khi thực hiện thiết kế, tính toán hoặc kiểm tra từng loại tủ
 
 ## 7. Checklist Chốt chặn Kiểm toán Điện (`Database Gatekeeper`) & Tài nguyên Thực thi
 
+**Trình tự phát hành bắt buộc (không đảo thứ tự, mỗi bước phải đạt rồi mới sang bước sau):**
+
+| # | Bước | Lệnh / Công cụ | Tiêu chí đạt |
+| :---: | :--- | :--- | :--- |
+| 1 | Kiểm tra quy ước | `scripts/check_conventions.py --wdp <project>.wdp --plc-csv <io>.csv` | `exit 0` |
+| 2 | Cập nhật toàn dự án | `AEPROJUPDATE` (Component Retag, Wire Numbers, Cross-Ref, Drawing Properties) → `AEUPDATETITLEBLOCK` | Không còn tag/số dây `?` |
+| 3 | Kiểm tra gốc ACADE | `AEXREFCHECK`, `AEAUDIT` (Project), `AEAUDITDWG` | 0 lỗi |
+| 4 | Thiếu dữ liệu catalog | `AESCHEMATICREPORT` → *Missing Catalog Data* (cả cầu đấu) | 0 dòng |
+| 5 | Đồng bộ Panel | `AEFOOTPRINTSCH` (Schematic List) không còn mục chưa chèn; *Resequence Item Numbers* cho Balloon | 0 khác biệt |
+| 6 | Dự phòng PLC | `check_conventions.py` (tỷ lệ `SPARE` ≥ `§0 SPARE_MIN_RATIO` mỗi module) | 0 lỗi |
+| 7 | Gatekeeper | `acade_electrical_audit --mdb … --project-dir …` | `passed = true`, `dwgs_inspected == dwgs_expected`, `placeholder_blocks = 0` |
+| 8 | Báo cáo & Xuất bản | `AEAUTOREPORT` (`.rgf`) → `AEPUBLISH` (PDF) → gắn hậu tố `_Rxx` lên bản PDF phát hành | Bộ hồ sơ đủ theo [references/deliverables-and-fat.md](references/deliverables-and-fat.md) |
+
 0. **Kiểm tra quy ước trước khi làm bất cứ việc gì:** `python scripts/check_conventions.py [--wdp <project>.wdp] [--plc-csv <io>.csv]` phải trả về `exit 0` (đối chiếu `§0` với `.wdp`, catalog, footprint, CSV PLC, nameplate và hằng số Gatekeeper; kiểm tra dải chỉnh MPCB, `COILPINS`/`ASSYCODE`, tag hợp lệ, màu dây và tỷ lệ `SPARE`).
-1. **Quản trị & Nạp tự động Cơ sở dữ liệu (`seed_acade_databases.py` & `AECATALOG`)**:
-   - Trước khi dựng mạch, chạy [scripts/seed_acade_databases.py](scripts/seed_acade_databases.py) để nạp tự động dữ liệu `MFG` (viết IN HOA 100%), `CAT`, `_PINLIST` (Form C `4,...`), `ASSYCODE` vào `default_cat.mdb`, ánh xạ Footprint vào `footprint_lookup.mdb`, và mã module Siemens S7-1500/S7-1200 vào `ace_plc.mdb`.
-2. **Gatekeeper Kiểm toán Điện & Bố cục v3.3 Bắt buộc (`acade_electrical_audit` — Fail-Closed nếu vi phạm)**:
-   - **Fail-Closed v3.3:** thiếu `accoreconsole.exe` (đặt `ACCORE_PATH` nếu cài ngoài `Program Files\Autodesk\AutoCAD 20xx`), thiếu `--project-dir`, không tìm thấy `.dwg` nào, hoặc số `.dwg` tìm thấy ít hơn số dòng `[FILETIME]` của Scratch DB → `passed = false`. Sheet nào không mở được được ghi vào **`dwg_not_inspected`**.
+1. **Quản trị & Nạp tự động Cơ sở dữ liệu (`seed_acade_databases.py` & `AECATALOGOPEN`)**:
+   - Trước khi dựng mạch, chạy `python scripts/seed_acade_databases.py --project-dir <thư mục .wdp> [--placeholder]` để nạp `MFG` (IN HOA), `CAT`, `_PINLIST`, `ASSYCODE` vào **catalog riêng của dự án** `<project>\<tên .wdp>_cat.mdb` (ACADE dùng file này trước `default_cat.mdb`), ánh xạ Footprint vào `<project>\<tên .wdp>_footprint_lookup.mdb`, và kiểm tra (chỉ đọc) mã module S7-1500/S7-1200 trong `ace_plc.mdb`. Mỗi lần ghi chạy trên bản sao rồi mới thay thế (lỗi giữa chừng không làm hỏng file), kèm backup `*.bak.mdb` có dấu thời gian. Phụ kiện ghép (`catalog_accessories.csv`) gán qua *Multiple Catalog* trong `AECATALOGOPEN`.
+   - Theo Autodesk Help (*About the Footprint Lookup File*), ACADE tìm footprint theo thứ tự: `<project>_footprint_lookup.mdb` trong thư mục `.wdp` → `footprint_lookup.mdb` trong thư mục dự án → thư mục user → `Libs\panel`. Catalog riêng của dự án đặt tại *Project Properties → Project Settings → Catalog Lookup File Preference*.
+2. **Gatekeeper Kiểm toán Điện & Bố cục v3.4 Bắt buộc (`acade_electrical_audit` — Fail-Closed nếu vi phạm)**:
+   - **Fail-Closed v3.3+:** thiếu `accoreconsole.exe` (đặt `ACCORE_PATH` nếu cài ngoài `Program Files\Autodesk\AutoCAD 20xx`), thiếu `--project-dir`, không tìm thấy `.dwg` nào, hoặc số `.dwg` tìm thấy ít hơn số dòng `[FILETIME]` của Scratch DB → `passed = false`. Sheet nào không mở được được ghi vào **`dwg_not_inspected`**.
    - Cuối mọi dự án, bắt buộc chạy `acade_electrical_audit` kèm `project_dir` (hoặc [scripts/acade_electrical_audit.py](scripts/acade_electrical_audit.py) `--mdb ... --project-dir ...`) truy vấn đồng thời **Scratch Database (`<project>.mdb`)** và dựng **Đồ thị Mạng điện (`Electrical Netlist DRC`)** trên từng file `.dwg` qua `accoreconsole.exe`, chặn cứng xuất bản (`exit 2`) nếu bất kỳ chỉ số nào `> 0`:
      - **`modelspace_titleblock_violations > 0`**: Đặt nhầm `TITLE_BLOCK_A3_BILINGUAL` trong `Model Space` hoặc lưu file ở `TILEMODE=1` thay vì tab `Layout ISO_A3` (`TILEMODE=0`).
      - **`short_circuit_nets > 0`**: Ngắn mạch chạm đất **`PE` chạm vào Pha `L1/L2/L3` / `N` / `+24VDC`**, chạm chập giữa các pha xoay chiều, hoặc **vi phạm cách ly nối thẳng `AC (L/N)` sang `DC (+24V/0VDC)`** không qua bộ nguồn!
@@ -228,9 +259,10 @@ Khi thực hiện thiết kế, tính toán hoặc kiểm tra từng loại tủ
      - **`text_or_attr_overflows > 0`**: Chữ hoặc thuộc tính tràn ra ngoài `§0 FRAME_ZONE` `[20..415, 5..287]` hoặc đè vào `§0 TITLEBLOCK_ZONE` `[235..415, 5..45]`.
      - **`dwg_not_inspected > 0`**: Có sheet trong `.wdp` không tồn tại trên đĩa, hoặc `accoreconsole` treo/không xuất kết quả.
      - **`motor_pe_violations > 0`**: Chân `PE` (`X8TERM04`) của `VMO13` không nối dây, hoặc nối vào dây không phải `PWR_PE_*`.
+     - **`placeholder_blocks > 0`**: Còn block mang `PLACEHOLDER=1` (Ràng buộc 12).
      - **`family_block_misuse > 0`**, **`unupdated_titleblocks > 0`**, **`wires_piercing_symbols > 0`**, **`open_circuit_loads > 0`**, **`panel_layout_violations > 0`**, **`pinlist_overuse_or_dup_pins > 0`**, **`cross_sheet_sigcode_mismatch > 0`**, **`duplicate_terminal_numbers > 0`**, **`missing_catalog > 0`**, **`duplicate_tags > 0`**, **`orphaned_child_contacts > 0`**, **`wire_errors > 0`**, **`schematic_vs_panel_discrepancy > 0`**.
-3. **Đầy đủ 12 Bảng Chú thích & Báo cáo Tự động qua `.rgf` (`AEREPORTGROUP` -> `Put on Drawing`)**:
-   - Sinh tự động từ Database qua [templates/project_master_reports.rgf](templates/project_master_reports.rgf) và `AEREPORT` (**cấm tuyệt đối** kẻ bảng `draw_grid_table()` gõ mảng chuỗi cứng cho BOM/Device Schedule/Wire List/Terminal Plan) theo [references/legends-and-schedules.md](references/legends-and-schedules.md) và [references/deliverables-and-fat.md](references/deliverables-and-fat.md).
+3. **Đầy đủ 12 Bảng Chú thích & Báo cáo Tự động qua `.rgf` (`AEAUTOREPORT` -> `Put on Drawing`)**:
+   - Sinh tự động từ Database qua [templates/project_master_reports.rgf](templates/project_master_reports.rgf) và `AESCHEMATICREPORT` (**cấm tuyệt đối** kẻ bảng `draw_grid_table()` gõ mảng chuỗi cứng cho BOM/Device Schedule/Wire List/Terminal Plan) theo [references/legends-and-schedules.md](references/legends-and-schedules.md) và [references/deliverables-and-fat.md](references/deliverables-and-fat.md).
 4. **Tài nguyên Mẫu & Script Tự động hóa (`templates/` & `scripts/`):**
    - Cặp bản vẽ mẫu `.dwt` chuẩn **100% Paper Space `Layout ISO_A3` (`$TILEMODE=0`, `Model Space` sạch chỉ chứa `WD_M`, `VIEWPORT` khóa cứng)**: [templates/TEMPLATE_IEC_A3.dwt](templates/TEMPLATE_IEC_A3.dwt) (`1:1` cho Sơ đồ nguyên lý) & [templates/TEMPLATE_PANEL_LAYOUT_A3.dwt](templates/TEMPLATE_PANEL_LAYOUT_A3.dwt) (`1:10` cho Panel Layout)
    - Khung dự án mẫu `.wdp` chuẩn ACADE: [templates/TEMPLATE_PROJECT.wdp](templates/TEMPLATE_PROJECT.wdp)
@@ -247,4 +279,4 @@ Khi thực hiện thiết kế, tính toán hoặc kiểm tra từng loại tủ
    - Phụ kiện ghép (`Multiple Catalog`) tách khỏi `ASSYCODE`: [templates/catalog_accessories.csv](templates/catalog_accessories.csv)
    - Đồng bộ 2 chiều ACADE ↔ TIA Portal PLC Tags & xuất `AutomationML (.aml)`: [scripts/sync_tia_tags.py](scripts/sync_tia_tags.py)
    - Tự động sinh bản vẽ gia công cơ khí Busbar 2D CAM DXF (`1:1`, lỗ `DIN 43673`, `--from-csv`): [scripts/generate_busbar_dxf.py](scripts/generate_busbar_dxf.py)
-   - Orchestrator khởi tạo dự án `.wdp`/`.dwg` thực trên AutoCAD Electrical 2027 qua Named Pipe In-Process `.NET 10` Add-in (`Agy.AutoCadBridge` + `c:wd_*`, hỗ trợ `Transaction` / `UndoMark` rollback nguyên tử) + kiểm tra va chạm 3D tủ điện: [scripts/build_project_drawings.py](scripts/build_project_drawings.py) & MCP **`autocad-direct`** (`<config>/mcp_servers/autocad_mcp_server.py`; tự tìm Skill tại `<config>/skills/autocad-electrical`, ghi đè bằng biến môi trường `ACADE_SKILL_ROOT`)
+   - Orchestrator khởi tạo dự án `.wdp`/`.dwg` thực trên AutoCAD Electrical 2027 qua Named Pipe In-Process `.NET 10` Add-in (`Agy.AutoCadBridge` + `c:wd_*`, hỗ trợ `Transaction` / `UndoMark` rollback nguyên tử) + kiểm tra va chạm 3D tủ điện: [scripts/demo_conveyor_weighing_station.py](scripts/demo_conveyor_weighing_station.py) (**chỉ là dự án DEMO**, cố định vỏ tủ 800×1200 và danh sách sheet; hình học `ezdxf` chỉ sinh với `--placeholder`) & MCP **`autocad-direct`** (`<config>/mcp_servers/autocad_mcp_server.py`; tự tìm Skill tại `<config>/skills/autocad-electrical`, ghi đè bằng biến môi trường `ACADE_SKILL_ROOT`)

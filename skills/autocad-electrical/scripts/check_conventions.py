@@ -11,6 +11,7 @@ Runs on any OS without AutoCAD. Reads the ```conventions block in SKILL.md and c
   - nameplates : valid tags
   - Gatekeeper : TITLEBLOCK_ZONE / FRAME_ZONE constants equal §0
   - Default macros: MPCB setting range in the MCP DOL_3P default contains the default motor In
+  - Command names: no retired/incorrect AE* command names (references/acade-command-reference.md)
 
 Exit 0 = no errors (warnings allowed), 1 = errors.
 """
@@ -109,6 +110,9 @@ def check_catalog(rep: Report, cat_rows: list[dict[str, str]], fp_rows: list[dic
             rep.warn(where, "VERIFIED=N: confirm catalog number/description against the manufacturer datasheet")
         if r.get("FAMILY") != "M" and (r["MFG"].upper(), r["CAT"].upper()) not in fp_keys:
             rep.err(where, "no row in verified_footprints_catalog.csv (panel footprint sync will fail closed)")
+    for r in fp_rows:
+        if r.get("VERIFIED", "Y").upper() == "N":
+            rep.warn(f"footprint {r['CAT']}", "VERIFIED=N: dimensions not confirmed against the manufacturer dimension drawing")
     for mfg, cat in sorted(fp_keys - cat_keys):
         rep.err(f"footprint {cat}", f"{mfg} {cat} has a footprint but no catalog_master_seed.csv row (missing from BOM)")
 
@@ -190,6 +194,27 @@ def check_default_macros(rep: Report, cat_rows: list[dict[str, str]]) -> None:
         rep.err("mcp DOL_3P", f"default MPCB {mp['CAT']} {lo:g}-{hi:g} A does not cover motor {mo['CAT']} In={i_n} A")
 
 
+RETIRED_COMMANDS = (
+    "AEINSERTCOMPONENT", "AESRCARROW", "AEDESTARROW", "AEPLCIO", "AEEMLINK", "AECIRCUITBUILDER",
+    "AEMARKER", "AEREPORT", "AEREPORTGROUP", "AEREPORTFORMAT", "AETSP", "AERETAG", "AECATALOG",
+    "AEDWGAUDIT", "AECROSSREF", "AEMULTIWIRE", "AEFANOUT", "AEEXPORT", "AEIMPORT", "AEMARK",
+    "AEVERIFY", "AECREATEWIRETYPE", "AEPUBLISHPDF", "AEPLOTPROJECT",
+)
+
+
+def check_command_names(rep: Report) -> None:
+    pat = re.compile(r"\b(" + "|".join(RETIRED_COMMANDS) + r")\b")
+    mcp = SKILL_DIR.parent.parent / "mcp_servers" / "autocad_mcp_server.py"
+    targets = [p for p in SKILL_DIR.rglob("*") if p.suffix in (".md", ".py") and "__pycache__" not in p.parts]
+    targets = [p for p in targets if p.name not in ("CHANGELOG.md", "acade-command-reference.md", "check_conventions.py")]
+    if mcp.exists():
+        targets.append(mcp)
+    for path in targets:
+        for no, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+            for m in pat.finditer(line):
+                rep.err(f"{path.name}:{no}", f"retired/incorrect command {m.group(1)} (see references/acade-command-reference.md)")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--wdp", type=Path, default=TPL / "TEMPLATE_PROJECT.wdp")
@@ -208,6 +233,7 @@ def main() -> None:
     check_nameplates(rep, read_csv(args.nameplates))
     check_gatekeeper(rep, conv)
     check_default_macros(rep, cat_rows)
+    check_command_names(rep)
 
     for w in rep.warnings:
         print(f"WARN  {w}")

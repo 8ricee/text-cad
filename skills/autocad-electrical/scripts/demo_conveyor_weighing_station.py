@@ -1,4 +1,10 @@
-"""Master-Grade Evidence Builder for 'conveyor_weighing_station' (MCC-WEIGH-01).
+"""DEMO ONLY — evidence builder for the sample project 'conveyor_weighing_station' (MCC-WEIGH-01).
+
+Not a general project generator: enclosure size, sheet list and devices are fixed to this demo.
+Default run builds only what Guardrail 7 allows offline: 08_busbar_fabrication (ezdxf CAM) + the native
+ACADE manifest (executed inside AutoCAD via the autocad-direct MCP). The ezdxf panel layout (07), the
+VA1_WEIGH_TRANS symbol, 3D clash scene and PDF previews are PLACEHOLDER/preview artifacts and are only
+built with --placeholder; they are written to DXF/ and never into the Autodesk Libs folders.
 
 Enforces all CAD & AutoCAD Electrical engineering standards:
 1. True 1:1 Millimeter Model Space ($INSUNITS = 4, $MEASUREMENT = 1, scale = 1.0) -> Every DLI / DIST check in AutoCAD
@@ -764,7 +770,7 @@ def build_custom_symbol_va1_weigh_trans() -> Path:
         ("DESC2", (6, 71), "BỘ KHUẾCH ĐẠI CÂN LOAD CELL", 2.1),
         ("MFG", (6, 65), "SIEMENS", 1.9),
         ("CAT", (6, 60), "7MH4910-0AA01", 1.9),
-        ("ASSYCODE", (6, 55), "EMC_GLAND_M16_SKINTOP;SHIELD_CLAMP_SK14", 1.6),
+        ("ASSYCODE", (6, 55), "", 1.6),
         ("WDBLKNAM", (6, 50), "VA1_WEIGH_TRANS", 1.7),
         ("LOC", (6, 45), "+MAIN_PNL", 1.8),
         ("INST", (28, 45), "=PLC1", 1.8),
@@ -772,6 +778,7 @@ def build_custom_symbol_va1_weigh_trans() -> Path:
         ("XREF", (6, 35), "", 1.7),
         ("RATING1", (6, 40), "5.0W", 1.7),
         ("RATING2", (22, 40), "0.2A", 1.7),
+        ("PLACEHOLDER", (6, 30), "1", 1.5),
     ]
     for tag, pos, default_val, ht in core_attrs:
         msp.add_attdef(tag, insert=pos, text=default_val, height=ht, dxfattribs={"layer": "TAGS", "style": "VN_ARIAL"})
@@ -796,17 +803,12 @@ def build_custom_symbol_va1_weigh_trans() -> Path:
         msp.add_attdef(f"X1TERM{idx}", insert=(74, y), text="", height=1.0, dxfattribs={"layer": "SYMS", "style": "VN_ARIAL"})
         msp.add_attdef(f"TERM{idx}", insert=(50, y + 1), text=tdesc, height=1.9, dxfattribs={"layer": "TAGS", "style": "VN_ARIAL"})
 
-    dxf_out = save_dxf_safely(doc, DXF_DIR / "VA1_WEIGH_TRANS.dxf")
-    iec_lib = Path(r"F:\Projects\CAD\Libraries\AutoCAD-Electrical\2027\Libs\iec-60617")
-    if iec_lib.exists():
-        from seed_acade_databases import convert_dxf_to_dwg
-
-        return convert_dxf_to_dwg(dxf_out, iec_lib / "VA1_WEIGH_TRANS.dwg")
-    return dxf_out
+    # PLACEHOLDER: stays in DXF/; review in AESYMBUILDER and save into <project>/Libs_Custom/iec-60617 yourself.
+    return save_dxf_safely(doc, DXF_DIR / "VA1_WEIGH_TRANS.dxf")
 
 
 def build_native_acade_project_manifest(project_dir: Path, project_name: str = "conveyor_weighing_station") -> dict:
-    """Build the native ACADE .wdp/.dwg execution manifest (3-phase Parent/Child, smart wires, multi-page AEPLCIO, .rgf, and MDB Gatekeeper)."""
+    """Build the native ACADE .wdp/.dwg execution manifest (3-phase Parent/Child, smart wires, multi-page AESS2PLC, .rgf, and MDB Gatekeeper)."""
     plc_csv = Path(__file__).resolve().parent.parent / "templates" / "plc_io_import_template.csv"
     plc_slots: set[tuple[str, str]] = set()
     if plc_csv.exists():
@@ -846,7 +848,7 @@ def build_native_acade_project_manifest(project_dir: Path, project_name: str = "
         ],
         "schematic_symbols_sheet_05": [
             {"block_name": "VFU1", "point": [85.0, 225.0], "poles": 3, "pole_spacing": 10.0, "attributes": {"TAG1": "-F1", "MFG": "SIEMENS", "CAT": "3NW7031", "LOC": "+MAIN_PNL", "DESC1": "PHASE FUSE 3P 2A"}},
-            {"block_name": "VCR1", "point": [185.0, 215.0], "attributes": {"TAG1": "-K1", "MFG": "SIEMENS", "CAT": "3RT2026-1BB40", "LOC": "+MAIN_PNL", "DESC1": "CONVEYOR CONTACTOR COIL", "ASSYCODE": "AUX_3RH2911_2NO2NC;DIODE_3RT2926"}},
+            {"block_name": "VCR1", "point": [185.0, 215.0], "attributes": {"TAG1": "-K1", "MFG": "SIEMENS", "CAT": "3RT2026-1BB40", "LOC": "+MAIN_PNL", "DESC1": "CONVEYOR CONTACTOR COIL"}},
             {"block_name": "VA1_WEIGH_TRANS", "point": [155.0, 120.0], "attributes": {"TAG1": "-A2", "MFG": "SIEMENS", "CAT": "7MH4910-0AA01", "LOC": "+MAIN_PNL", "INST": "=PLC1"}},
             {"block_name": "ht1001", "point": [185.0, 245.0], "attributes": {"TAGSTRIP": "-X1", "TERM01": "F1", "MFG": "PHOENIX CONTACT", "CAT": "3004100", "LOC": "+MAIN_PNL"}},
         ],
@@ -1095,7 +1097,7 @@ def build_sheet_07_panel_layout(scene: PanelAssembly3D) -> Path:
     vp.dxf.status = 1
 
     # Note: Panel BOM (panel_bom_bilingual.set) and Nameplate Schedule are placed dynamically
-    # via native ACADE AEREPORT / AEREPORTGROUP (Put on Drawing), never hardcoded draw_grid_table() arrays.
+    # via native ACADE AESCHEMATICREPORT / AEAUTOREPORT (Put on Drawing), never hardcoded draw_grid_table() arrays.
     draw_grid_table(
         psp,
         x0=24.0,
@@ -1309,7 +1311,7 @@ def build_sheet_08_busbar_fabrication() -> Path:
 def build_3d_assembly_dxf(scene: PanelAssembly3D) -> Path:
     """Export the 1:1 3D PanelAssembly3D mechanical clash-check model to DXF/10_panel_3d_assembly.dxf.
 
-    Note: Real Inventor Electromechanical Link (.emx) must be generated via native ACADE AEEMLINK command,
+    Note: Real Inventor Electromechanical Link (.emx) must be generated via native ACADE AEINVLINKSETUP command,
     never via mocked Python ElementTree XML.
     """
     doc3d = create_unicode_dxf()
@@ -1427,19 +1429,30 @@ def build_release_pdf_and_previews(dxf_paths: list[Path], dxf_3d_path: Path) -> 
 
 
 def main() -> None:
+    import argparse
     import json
 
-    scene = build_unified_3d_panel_scene()
-    p1 = build_custom_symbol_va1_weigh_trans()
-    p3 = build_sheet_07_panel_layout(scene)
+    ap = argparse.ArgumentParser(description="DEMO conveyor_weighing_station evidence builder")
+    ap.add_argument("--placeholder", action="store_true",
+                    help="Also build ezdxf PLACEHOLDER/preview artifacts (07 panel layout DXF, VA1 symbol DXF, 3D scene, PDF)")
+    args = ap.parse_args()
+
+    outputs: list[Path] = []
     p4 = build_sheet_08_busbar_fabrication()
-    p5_3d = build_3d_assembly_dxf(scene)
-    p6 = build_release_pdf_and_previews([p3, p4], p5_3d)
+    outputs.append(p4)
+    if args.placeholder:
+        scene = build_unified_3d_panel_scene()
+        p1 = build_custom_symbol_va1_weigh_trans()
+        p3 = build_sheet_07_panel_layout(scene)
+        p5_3d = build_3d_assembly_dxf(scene)
+        p6 = build_release_pdf_and_previews([p3, p4], p5_3d)
+        outputs.extend([p1, p3, p5_3d, p6])
     manifest = build_native_acade_project_manifest(PROJECT_DIR)
     manifest_path = PROJECT_DIR / "native_acade_manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
-    print("Built offline 3D/Busbar/Preview artifacts & native ACADE manifest (note: official 07_panel_layout.dwg is built inside .wdp via execute_native_manifest):")
-    for p in (p1, p3, p4, p5_3d, p6, manifest_path):
+    outputs.append(manifest_path)
+    print("Built DEMO artifacts (official sheets incl. 07_panel_layout.dwg are built inside the .wdp via execute_native_manifest):")
+    for p in outputs:
         print(f" - {p} ({p.stat().st_size:,} bytes)")
 
 

@@ -1,4 +1,4 @@
-"""AutoCAD Electrical Scratch DB (.mdb) + Electrical Netlist DRC & Layout Gatekeeper v3.3 (Fail-Closed).
+"""AutoCAD Electrical Scratch DB (.mdb) + Electrical Netlist DRC & Layout Gatekeeper v3.4 (Fail-Closed).
 
 Performs BOTH relational Access .mdb verification (via 64-bit ODBC) AND headless geometric +
 electrical netlist Design Rule Checking (DRC) across every project .dwg via accoreconsole.exe.
@@ -23,6 +23,8 @@ Fails closed (passed=False, exit code 2) if ANY metric > 0:
 13. dwg_not_inspected (v3.3): any project sheet that could not be opened/inspected headlessly
     (missing file, accoreconsole timeout/crash, no output) -> the audit can never pass "blind".
 14. motor_pe_violations (v3.3): VMO13 bottom PE pin (X8TERM04) unconnected or tied to a non-PE wire.
+15. placeholder_blocks (v3.4): any block instance carrying PLACEHOLDER=1 (ezdxf-generated symbol/footprint
+    that has not been reviewed and re-saved in AESYMBUILDER).
 
 v3.3 fail-closed rules: accoreconsole.exe missing, --project-dir missing, zero DWGs found, or fewer
 DWGs inspected than sheets listed in the Scratch DB [FILETIME] table => passed=False (exit 2).
@@ -235,6 +237,7 @@ def _audit_dwgs_headless(dwg_paths: list[Path]) -> dict[str, list[dict[str, Any]
         "cross_sheet_sigcode_dwg": [],
         "dwg_not_inspected": [],
         "motor_pe_violations": [],
+        "placeholder_blocks": [],
     }
     if not ACCORE.exists():
         raise SystemExit(f"FAIL-CLOSED: accoreconsole.exe not found at {ACCORE} (set ACCORE_PATH).")
@@ -264,7 +267,7 @@ def _audit_dwgs_headless(dwg_paths: list[Path]) -> dict[str, list[dict[str, Any]
   (setq _i 0)
   (while (< _i (sslength _ss))
     (setq _en (ssname _ss _i) _ed (entget _en) _bn (strcase (cdr (assoc 2 _ed))) _la (strcase (cdr (assoc 8 _ed))) _sp (cdr (assoc 410 _ed)) _ip (cdr (assoc 10 _ed)))
-    (setq _an (entnext _en) _tg "" _ptg "" _prj "" _dno "" _sh "" _shmax "" _sig "" _wno "" _p2 nil _p8 nil _p4 nil _p1 nil _p0 nil)
+    (setq _an (entnext _en) _tg "" _ptg "" _prj "" _dno "" _sh "" _shmax "" _sig "" _wno "" _ph "" _p2 nil _p8 nil _p4 nil _p1 nil _p0 nil)
     (while (and _an (= (cdr (assoc 0 (entget _an))) "ATTRIB"))
       (setq _ad (entget _an) _ak (strcase (cdr (assoc 2 _ad))) _av (cdr (assoc 1 _ad)) _ap (cdr (assoc 10 _ad)) _fl (cdr (assoc 70 _ad)))
       (if (and (= _sp "Model") (= (logand _fl 1) 0) (/= _av "") (/= _bn "TITLE_BLOCK_A3_BILINGUAL"))
@@ -278,6 +281,7 @@ def _audit_dwgs_headless(dwg_paths: list[Path]) -> dict[str, list[dict[str, Any]
         ((= _ak "SHEET_TOTAL") (setq _shmax _av))
         ((= _ak "SIGCODE") (setq _sig _av))
         ((= _ak "WIRENO") (setq _wno _av))
+        ((= _ak "PLACEHOLDER") (setq _ph _av))
         ((wcmatch _ak "X2TERM*") (setq _p2 (cons _ap _p2)))
         ((wcmatch _ak "X8TERM*") (setq _p8 (cons _ap _p8)))
         ((wcmatch _ak "X4TERM*") (setq _p4 (cons _ap _p4)))
@@ -286,6 +290,7 @@ def _audit_dwgs_headless(dwg_paths: list[Path]) -> dict[str, list[dict[str, Any]
       )
       (setq _an (entnext _an))
     )
+    (if (= _ph "1") (write-line (strcat "PH|" _bn "|" _tg _ptg) _f))
     (if (= _bn "WD_M") (write-line (strcat "WDM|" _sp "|" _sh) _f))
     (if (= _bn "TITLE_BLOCK_A3_BILINGUAL") (write-line (strcat "TB|" _sp "|" _prj "|" _dno "|" _sh "|" _shmax) _f))
     (if (and (wcmatch _bn "HA1S*,HA1D*,VA1S*,VA1D*") (/= _sig ""))
@@ -411,6 +416,8 @@ _QUIT _Y
                 sheet_arrows.append((parts[1].strip(), parts[2].strip(), parts[3].strip(), float(parts[4]), float(parts[5])))
             elif kind == "MPIN" and len(parts) >= 5:
                 mpin_groups.setdefault((parts[1], parts[2]), []).append((float(parts[3]), float(parts[4])))
+            elif kind == "PH" and len(parts) >= 3:
+                findings["placeholder_blocks"].append({"dwg": dp.name, "block": parts[1], "tag": parts[2]})
             elif kind == "MPE" and len(parts) >= 5:
                 if parts[3] == "NONE":
                     mpe_pins.append((parts[1], parts[2], None, None))
@@ -532,7 +539,7 @@ def _discover_dwg_paths(project_dir: Path | None) -> list[Path]:
 
 
 def audit_scratch_database(mdb_path: Path, project_dir: Path | None = None) -> dict[str, Any]:
-    """Query ACADE Project Scratch .mdb + run Electrical Netlist DRC & Paper Space Layout Gatekeeper v3.3."""
+    """Query ACADE Project Scratch .mdb + run Electrical Netlist DRC & Paper Space Layout Gatekeeper v3.4."""
     if not mdb_path.exists():
         raise FileNotFoundError(f"Scratch database not found: {mdb_path}")
 
@@ -803,6 +810,7 @@ $conn.Close()
         "panel_layout_violations",
         "dwg_not_inspected",
         "motor_pe_violations",
+        "placeholder_blocks",
     )
 
     counts = {
@@ -828,6 +836,7 @@ $conn.Close()
         "panel_layout_violations": len(dwg_findings["panel_layout_violations"]),
         "dwg_not_inspected": len(dwg_findings["dwg_not_inspected"]),
         "motor_pe_violations": len(dwg_findings["motor_pe_violations"]),
+        "placeholder_blocks": len(dwg_findings["placeholder_blocks"]),
     }
     passed = all(counts[k] == 0 for k in check_keys) and dwgs_inspected == counts["dwgs_expected"] and dwgs_inspected > 0
 
@@ -856,12 +865,13 @@ $conn.Close()
             "panel_layout_violations": dwg_findings["panel_layout_violations"][:10],
             "dwg_not_inspected": dwg_findings["dwg_not_inspected"][:10],
             "motor_pe_violations": dwg_findings["motor_pe_violations"][:10],
+            "placeholder_blocks": dwg_findings["placeholder_blocks"][:10],
         },
     }
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="ACADE Scratch DB + Electrical Netlist DRC & Layout Gatekeeper v3.3 (Fail-Closed)")
+    parser = argparse.ArgumentParser(description="ACADE Scratch DB + Electrical Netlist DRC & Layout Gatekeeper v3.4 (Fail-Closed)")
     parser.add_argument("--mdb", type=Path, required=True, help="Path to <project>.mdb Scratch Database")
     parser.add_argument("--project-dir", type=Path, required=True, help="Project folder (containing the .wdp) or its 01_Drawings folder")
     args = parser.parse_args()
