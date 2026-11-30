@@ -1779,6 +1779,159 @@ def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
             "pending_parents": pending, "warnings": warnings, "wire_res": wire_res, "sym_res": sym_res}
 
 
+PLAN_TOOLS = (
+    "autocad_open_or_new",
+    "acade_select_devices",
+    "acade_sheet_state",
+    "acade_insert_verified_circuit",
+    "acade_insert_schematic_symbol",
+    "acade_draw_smart_wires_and_arrows",
+    "acade_insert_cable_and_jumper",
+    "acade_build_plc_from_csv",
+    "acade_sync_panel_footprints",
+    "acade_place_db_reports_on_drawing",
+    "acade_run_reports_and_retag",
+    "acade_electrical_audit",
+)
+PLAN_DRAWING_TOOLS = {
+    "acade_insert_verified_circuit", "acade_insert_schematic_symbol", "acade_draw_smart_wires_and_arrows",
+    "acade_insert_cable_and_jumper", "acade_build_plc_from_csv", "acade_sync_panel_footprints", "acade_place_db_reports_on_drawing",
+}
+PLAN_SAVE_BEFORE = {"autocad_open_or_new", "acade_run_reports_and_retag", "acade_electrical_audit"}
+PLAN_PARENT_TAG_ARGS = ("mpcb_tag", "mcb_tag", "motor_tag", "vfd_tag", "psu_tag", "safety_tag", "estop_tag")
+PLAN_MAX_STEPS = 200
+
+
+def _tool_schema(name: str) -> dict[str, Any]:
+    return next((t["inputSchema"] for t in TOOLS if t["name"] == name), {})
+
+
+def _validate_plan(steps: Any) -> list[str]:
+    """Check the whole plan before anything is drawn: tool names, required args, enums, duplicate parent tags, motor protection."""
+    errors: list[str] = []
+    if not isinstance(steps, list) or not steps:
+        return ["steps must be a non-empty list of {tool, args}"]
+    if len(steps) > PLAN_MAX_STEPS:
+        return [f"plan has {len(steps)} steps (max {PLAN_MAX_STEPS}); split it per sheet"]
+    tag_owner: dict[str, int] = {}
+    for i, st in enumerate(steps):
+        if not isinstance(st, dict) or "tool" not in st:
+            errors.append(f"step {i}: must be an object with 'tool' and 'args'")
+            continue
+        tool, a = st["tool"], st.get("args") or {}
+        if tool not in PLAN_TOOLS:
+            errors.append(f"step {i}: tool '{tool}' not allowed in a plan (allowed: {', '.join(PLAN_TOOLS)})")
+            continue
+        schema = _tool_schema(tool)
+        for req in schema.get("required") or []:
+            if req not in a:
+                errors.append(f"step {i} ({tool}): missing required '{req}'")
+        for key, spec in (schema.get("properties") or {}).items():
+            if key in a and "enum" in spec and a[key] not in spec["enum"]:
+                errors.append(f"step {i} ({tool}): {key}={a[key]!r} not in {spec['enum']}")
+        if tool == "acade_insert_verified_circuit":
+            ctype = str(a.get("circuit_type", "")).upper()
+            if ctype == "STAR_DELTA_3P":
+                errors.append(f"step {i}: STAR_DELTA_3P is locked until the VMO1_YD6 motor block exists")
+            if ctype == "DOL_3P":
+                try:
+                    mpcb = a.get("mpcb_cat") or (_auto_mpcb_for_motor(str(a["motor_cat"])) if a.get("motor_cat") else "3RV2021-1JA10")
+                    _check_overload_range(str(mpcb), str(a.get("motor_cat", "1LE1001-1BB22")))
+                except ValueError as exc:
+                    errors.append(f"step {i} (DOL_3P): {exc}")
+            tags = [str(a[k]) for k in PLAN_PARENT_TAG_ARGS if a.get(k)]
+        elif tool == "acade_insert_schematic_symbol":
+            tags = [str((a.get("attributes") or {}).get("TAG1", ""))] if (a.get("attributes") or {}).get("TAG1") else []
+        else:
+            tags = []
+        for t in tags:
+            if t in tag_owner and tag_owner[t] != i:
+                errors.append(f"step {i}: parent tag {t} already used by step {tag_owner[t]}")
+            tag_owner.setdefault(t, i)
+    return errors
+
+
+def _compact_result(out: Any) -> Any:
+    """Keep what the agent needs to decide the next step; drop bulky raw LISP/pipe payloads."""
+    if not isinstance(out, dict):
+        return out
+    keep: dict[str, Any] = {}
+    for k, v in out.items():
+        if k in ("wire_res", "sym_res", "components", "raw"):
+            continue
+        if isinstance(v, (str, int, float, bool)) or v is None:
+            keep[k] = v
+        elif isinstance(v, list) and len(v) <= 20:
+            keep[k] = v
+        elif isinstance(v, list):
+            keep[k] = v[:20] + [f"... {len(v) - 20} more"]
+        elif k in ("counts", "mpcb", "contactor", "vfd", "motor_cable", "input_protection"):
+            keep[k] = v
+    return keep
+
+
+def _plan_save() -> None:
+    _eval_in_acad_lisp("(progn " + _lisp_autosave_snippet().strip() + " T)", timeout_sec=60.0)
+
+
+def tool_acade_execute_plan(args: dict[str, Any]) -> dict[str, Any]:
+    """Validate a whole multi-step plan, then run it with one save per sheet and UNDO rollback of the current sheet on failure."""
+    steps = args.get("steps")
+    errors = _validate_plan(steps)
+    if errors:
+        return {"ok": False, "phase": "validate", "errors": errors}
+    if args.get("dry_run"):
+        return {"ok": True, "phase": "validate", "steps": len(steps)}
+
+    results: list[dict[str, Any]] = []
+    mark_set = False
+    dirty = False
+    sheets_saved = 0
+    for i, st in enumerate(steps):
+        tool, a = st["tool"], dict(st.get("args") or {})
+        try:
+            if tool in PLAN_SAVE_BEFORE and dirty:
+                _plan_save()
+                sheets_saved += 1
+                dirty = False
+            if tool in PLAN_DRAWING_TOOLS and not mark_set:
+                _eval_in_acad_lisp('(vl-cmdf "_.UNDO" "_Mark")')
+                mark_set = True
+            if "auto_save" in (_tool_schema(tool).get("properties") or {}):
+                a["auto_save"] = False
+            out = HANDLERS[tool](a)
+            if tool == "autocad_open_or_new":
+                mark_set = False
+            if tool in PLAN_DRAWING_TOOLS:
+                dirty = True
+            results.append({"step": i, "tool": tool, "ok": True, "result": _compact_result(out)})
+        except Exception as exc:
+            rolled_back = False
+            if mark_set:
+                try:
+                    _eval_in_acad_lisp('(vl-cmdf "_.UNDO" "_Back")')
+                    rolled_back = True
+                except Exception:
+                    rolled_back = False
+            return {
+                "ok": False,
+                "phase": "execute",
+                "failed_step": i,
+                "tool": tool,
+                "error": str(exc),
+                "rolled_back_current_sheet": rolled_back,
+                "sheets_saved_before_failure": sheets_saved,
+                "completed": results,
+            }
+    if dirty:
+        _plan_save()
+        sheets_saved += 1
+    warnings = [w for r in results for w in (r["result"].get("warnings") or [])] if results else []
+    pending = sorted({p for r in results for p in (r["result"].get("pending_parents") or [])})
+    return {"ok": True, "phase": "execute", "steps": len(results), "sheets_saved": sheets_saved,
+            "pending_parents": pending, "warnings": warnings, "results": results}
+
+
 def tool_acade_electrical_audit(args: dict[str, Any]) -> dict[str, Any]:
     """Run Fail-Closed Database + DWG Gatekeeper v3.3 audit on Project Scratch .mdb and project_dir (both required)."""
     mdb_path = Path(args["mdb_path"]).resolve()
@@ -2054,6 +2207,25 @@ TOOLS = [
         },
     },
     {
+        "name": "acade_execute_plan",
+        "description": "Run many drawing steps in ONE call. The whole plan is validated first (allowed tools, required args, enums, duplicate parent tags, MPCB vs motor In, locked macros); nothing is drawn if any step is invalid. Steps run with auto_save off, one save per sheet (before switching sheet / retag / audit and at the end); on failure the current sheet is rolled back to its UNDO mark. Returns compact per-step results plus aggregated warnings and pending_parents. Use dry_run to validate only.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "steps": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {"tool": {"type": "string", "enum": list(PLAN_TOOLS)}, "args": {"type": "object"}},
+                        "required": ["tool"],
+                    },
+                },
+                "dry_run": {"type": "boolean", "default": False},
+            },
+            "required": ["steps"],
+        },
+    },
+    {
         "name": "acade_select_devices",
         "description": "Select motor-feeder parts from the skill catalog BEFORE drawing: DOL -> MPCB whose setting range contains motor In + AC-3 contactor; VFD -> VFD >= In + input protection; plus motor cable (ampacity x k_corr, voltage drop <= 5%). Returns errors instead of inventing parts. No AutoCAD needed.",
         "inputSchema": {
@@ -2110,6 +2282,7 @@ HANDLERS = {
     "acade_run_reports_and_retag": tool_acade_run_reports_and_retag,
     "acade_place_db_reports_on_drawing": tool_acade_place_db_reports_on_drawing,
     "acade_insert_cable_and_jumper": tool_acade_insert_cable_and_jumper,
+    "acade_execute_plan": tool_acade_execute_plan,
     "acade_select_devices": tool_acade_select_devices,
     "acade_sheet_state": tool_acade_sheet_state,
     "acade_electrical_audit": tool_acade_electrical_audit,
