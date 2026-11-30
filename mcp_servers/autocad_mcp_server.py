@@ -1341,6 +1341,34 @@ def _parse_amps(val: str) -> float | None:
     return float(m.group(1)) if m else None
 
 
+def _skill_module(name: str):
+    """Import a script module from the skill's scripts/ folder (shared engineering logic)."""
+    if str(SKILL_ROOT / "scripts") not in sys.path:
+        sys.path.insert(0, str(SKILL_ROOT / "scripts"))
+    return __import__(name)
+
+
+def tool_acade_select_devices(args: dict[str, Any]) -> dict[str, Any]:
+    """Pick MPCB/contactor (DOL) or VFD + input protection, and motor cable, from the skill catalog (no AutoCAD needed)."""
+    sel = _skill_module("select_devices")
+    return sel.select_motor_feeder(
+        motor_cat=args.get("motor_cat"),
+        power_kw=args.get("power_kw"),
+        in_a=args.get("in_a"),
+        starter=str(args.get("starter", "DOL")),
+        insulation=str(args.get("insulation", "PVC")),
+        k_corr=float(args.get("k_corr", 0.8)),
+        length_m=args.get("length_m"),
+    )
+
+
+def _auto_mpcb_for_motor(motor_cat: str) -> str:
+    res = _skill_module("select_devices").select_motor_feeder(motor_cat=motor_cat, starter="DOL")
+    if not res.get("mpcb"):
+        raise ValueError(f"Auto MPCB selection failed for motor '{motor_cat}': {res.get('errors')}")
+    return res["mpcb"]["cat"]
+
+
 def _check_overload_range(mpcb_cat: str, motor_cat: str) -> None:
     """Fail-closed: the MPCB thermal setting range must contain the motor rated current (Ir_min <= In <= Ir_max)."""
     cat = _load_catalog_rows()
@@ -1429,6 +1457,8 @@ def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
             arrows.append({"kind": "source", "point": [x_end, by], "sigcode": sig, "wireno": term_lbl})
 
     elif ctype == "DOL_3P":
+        if args.get("motor_cat") and not args.get("mpcb_cat"):
+            args = {**args, "mpcb_cat": _auto_mpcb_for_motor(str(args["motor_cat"]))}
         _check_overload_range(str(args.get("mpcb_cat", "3RV2021-1JA10")), str(args.get("motor_cat", "1LE1001-1BB22")))
         # Complete 3-pole DOL motor feeder: 3P MPCB (-Q*) + 3P Contactor Contacts (-K*) + Motor (-M*) + isolated PE wire to bottom X8TERM04!
         x1, x2, x3, x_pe = x0, x0 + 10.0, x0 + 20.0, x0 + 30.0
@@ -1849,6 +1879,10 @@ TOOLS = [
                 "circuit_type": {"type": "string", "enum": ["BUS_3PH_N_PE", "DOL_3P", "VFD_3P", "PSU_24VDC_PELV", "STAR_DELTA_3P", "SAFETY_3SK1_2CH"]},
                 "origin_x": {"type": ["number", "string"], "description": "Omit or 'auto' to auto-place in the first free column (reads the active sheet). An explicit value is checked for overlap (Fail-Closed)."},
                 "skip_layout_check": {"type": "boolean", "default": False, "description": "Skip sheet read/overlap check (only for an empty, freshly opened sheet)."},
+                "motor_cat": {"type": "string", "description": "Motor catalog number (DOL_3P/VFD_3P). With motor_cat and no mpcb_cat, DOL_3P selects the MPCB automatically."},
+                "mpcb_cat": {"type": "string", "description": "MPCB catalog number; must have IR_RANGE_A containing motor In (Fail-Closed)."},
+                "vfd_cat": {"type": "string"},
+                "psu_cat": {"type": "string"},
                 "bus_ys": {"type": "array", "items": {"type": "number"}, "description": "[y_L1, y_L2, y_L3, y_N, y_PE]"},
                 "mpcb_tag": {"type": "string"},
                 "mcb_tag": {"type": "string"},
@@ -1954,6 +1988,22 @@ TOOLS = [
         },
     },
     {
+        "name": "acade_select_devices",
+        "description": "Select motor-feeder parts from the skill catalog BEFORE drawing: DOL -> MPCB whose setting range contains motor In + AC-3 contactor; VFD -> VFD >= In + input protection; plus motor cable (ampacity x k_corr, voltage drop <= 5%). Returns errors instead of inventing parts. No AutoCAD needed.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "motor_cat": {"type": "string", "description": "Motor catalog number in catalog_master_seed.csv (preferred: uses nameplate In)."},
+                "power_kw": {"type": "number"},
+                "in_a": {"type": "number", "description": "Motor rated current (nameplate)."},
+                "starter": {"type": "string", "enum": ["DOL", "VFD"], "default": "DOL"},
+                "insulation": {"type": "string", "enum": ["PVC", "XLPE"], "default": "PVC"},
+                "k_corr": {"type": "number", "default": 0.8, "description": "Ambient/grouping correction (0.75-0.88 in VN cabinets)."},
+                "length_m": {"type": "number", "description": "Motor cable length for voltage-drop check."},
+            },
+        },
+    },
+    {
         "name": "acade_sheet_state",
         "description": "Read the ACTIVE sheet compactly before drawing: busbar Ys, parent/child tags (and children whose parent is not on this sheet), occupied and free X columns. Pass circuit_type to get suggested_origin_x. Use this instead of remembering coordinates.",
         "inputSchema": {
@@ -1994,6 +2044,7 @@ HANDLERS = {
     "acade_run_reports_and_retag": tool_acade_run_reports_and_retag,
     "acade_place_db_reports_on_drawing": tool_acade_place_db_reports_on_drawing,
     "acade_insert_cable_and_jumper": tool_acade_insert_cable_and_jumper,
+    "acade_select_devices": tool_acade_select_devices,
     "acade_sheet_state": tool_acade_sheet_state,
     "acade_electrical_audit": tool_acade_electrical_audit,
 }
