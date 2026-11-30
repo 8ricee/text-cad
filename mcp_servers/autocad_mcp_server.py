@@ -2294,11 +2294,21 @@ def _send(msg: dict[str, Any]) -> None:
     sys.stdout.flush()
 
 
+# ACADE_MCP_PROFILE=electrical hides free-form drawing tools that the Skill forbids for schematics (Guardrail 7)
+# and that cost ~5 KB of schema per request. Default "full" keeps every tool for mechanical/DXF work.
+PROFILE_HIDDEN = {"electrical": {"autocad_draw_entities", "autocad_reload_file"}}
+
+
+def _active_tools() -> list[dict[str, Any]]:
+    hidden = PROFILE_HIDDEN.get(os.environ.get("ACADE_MCP_PROFILE", "full").strip().lower(), set())
+    return [t for t in TOOLS if t["name"] not in hidden]
+
+
 def dump_schemas(out_dir: Path) -> list[Path]:
     """Write one <tool>.json per MCP tool (name, description, inputSchema) for clients that keep schema files."""
     out_dir.mkdir(parents=True, exist_ok=True)
     written = []
-    for tool in TOOLS:
+    for tool in _active_tools():
         path = out_dir / f"{tool['name']}.json"
         path.write_text(json.dumps(tool, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         written.append(path)
@@ -2335,11 +2345,11 @@ def main() -> None:
             elif method == "ping":
                 result = {}
             elif method == "tools/list":
-                result = {"tools": TOOLS}
+                result = {"tools": _active_tools()}
             elif method == "tools/call":
                 tname = params.get("name", "")
                 targs = params.get("arguments") or {}
-                if tname not in HANDLERS:
+                if tname not in HANDLERS or tname not in {t["name"] for t in _active_tools()}:
                     raise ValueError(f"Unknown tool: {tname}")
                 out = HANDLERS[tname](targs)
                 result = {"content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False)}], "isError": False}

@@ -56,6 +56,34 @@ public sealed class AutoCadBridgeApp : IExtensionApplication
         _lispTcs?.TrySetResult(payload);
         return new ResultBuffer(new TypedValue((int)LispDataType.Text, "OK"));
     }
+    /// <summary>
+    /// Named pipe restricted to the current Windows user; clients connecting over the network (SMB) are denied.
+    /// The pipe executes arbitrary AutoLISP / VB.NET, so it must never be reachable by other users or machines.
+    /// </summary>
+    private static System.IO.Pipes.NamedPipeServerStream CreateSecurePipe(string name)
+    {
+        var security = new System.IO.Pipes.PipeSecurity();
+        var currentUser = System.Security.Principal.WindowsIdentity.GetCurrent().User
+            ?? throw new System.InvalidOperationException("Cannot resolve the current Windows user SID.");
+        security.AddAccessRule(new System.IO.Pipes.PipeAccessRule(
+            currentUser,
+            System.IO.Pipes.PipeAccessRights.ReadWrite | System.IO.Pipes.PipeAccessRights.CreateNewInstance,
+            System.Security.AccessControl.AccessControlType.Allow));
+        security.AddAccessRule(new System.IO.Pipes.PipeAccessRule(
+            new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.NetworkSid, null),
+            System.IO.Pipes.PipeAccessRights.FullControl,
+            System.Security.AccessControl.AccessControlType.Deny));
+        return System.IO.Pipes.NamedPipeServerStreamAcl.Create(
+            name,
+            System.IO.Pipes.PipeDirection.InOut,
+            4,
+            System.IO.Pipes.PipeTransmissionMode.Byte,
+            System.IO.Pipes.PipeOptions.Asynchronous,
+            65536,
+            65536,
+            security);
+    }
+
 
     private async Task RunPipeServerLoopAsync(CancellationToken ct)
     {
@@ -63,12 +91,7 @@ public sealed class AutoCadBridgeApp : IExtensionApplication
         {
             try
             {
-                await using var server = new NamedPipeServerStream(
-                    PipeName,
-                    PipeDirection.InOut,
-                    4,
-                    PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous);
+                await using var server = CreateSecurePipe(PipeName);
 
                 await server.WaitForConnectionAsync(ct).ConfigureAwait(false);
                 using var reader = new StreamReader(server, Utf8NoBom, false, 65536, leaveOpen: true);

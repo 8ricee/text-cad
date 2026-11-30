@@ -1,5 +1,11 @@
 # Changelog — `autocad-electrical`
 
+## v1.11.0 — 2026-11-30
+- **New MCP tools / Tool MCP mới:** `acade_sheet_state` (read free columns, tags, children without parents), `acade_select_devices` (MPCB/contactor/VFD/cable from catalog + `references/electrical-calculations.md`), `acade_execute_plan` (validate-then-run batch, one save per sheet, UNDO rollback).
+- **`acade_insert_verified_circuit`:** auto placement (`origin_x` omitted/`"auto"`), overlap check (fail-closed), auto MPCB from `motor_cat`, field terminals `-X1` + cable marker `-W<n>` for `+FIELD` motors, `pending_parents` + `warnings` in the result; schema now declares `motor_cat`/`mpcb_cat`/`vfd_cat`/`psu_cat`.
+- **Security / Bảo mật:** both add-in pipes restricted to the current Windows user, network clients denied.
+- **Tooling:** `ACADE_MCP_PROFILE=electrical`, `addins/autocad/build_bundle.ps1`, 26 unit tests in `mcp_servers/tests`; demo script no longer hard-codes a user path.
+
 ## v1.10.0 — 2026-11-30
 - **Verified ACADE command names (R4)**: new `references/acade-command-reference.md` (sources: Autodesk Help 2015–2027). Fixed across SKILL, references, scripts and MCP: `AEINSERTCOMPONENT→AECOMPONENT`, `AESRCARROW/AEDESTARROW→AESOURCE/AEDESTINATION`, `AEPLCIO→AESS2PLC`, `AEEMLINK→AEINVLINKSETUP`, `AECIRCUITBUILDER→AECIRCBUILDER`, `AEMARKER→AECABLEMARKER`, `AEREPORT→AESCHEMATICREPORT`, `AEREPORTGROUP→AEAUTOREPORT`, `AEREPORTFORMAT→AEFORMATFILE`, `AETSP→AESCHEMATICREPORT (Terminal Plan) / AETSEGENERATOR`, `AERETAG→AEPROJUPDATE`, `AECATALOG→AECATALOGOPEN`, `AEDWGAUDIT→AEAUDITDWG`, `AEMULTIWIRE→AEMULTIBUS`, `AECROSSREF→AEXREF`, `AEMARK/AEVERIFY→AEMARKVERIFY`, `AEIMPORT→AEIMPORTSS`, Schematic-List footprint `AEFOOTPRINTSCH`. `check_conventions.py` now fails on any retired name. Unverified names (`AESHIELD`, `AEBALLOON`, `AEWIRESEQ`, Export to Spreadsheet) are listed with ★.
 - **Placeholder path (R3)**: ezdxf geometry (black-box symbols, panel footprints, demo panel layout) is built only with `--placeholder` / `allow_placeholder=true`, carries `PLACEHOLDER=1`, is written to `<project>/Libs_Custom` (prepended to `.wdp` `+[1]`/`+[3]`), never to the Autodesk `Libs` folders. Gatekeeper **v3.4** adds `placeholder_blocks`. `build_project_drawings.py` renamed `demo_conveyor_weighing_station.py`; default run builds only busbar CAM + native manifest.

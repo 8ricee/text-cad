@@ -28,3 +28,6 @@ _backup_unsaved/
 *.log
 .DS_Store
 Thumbs.db
+
+# Add-in bundle build output
+addins/*/dist/

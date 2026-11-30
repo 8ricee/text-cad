@@ -4,8 +4,8 @@
 - **Working Directory & Remote**: `F:\Projects\CAD\text-cad` → `https://github.com/8ricee/text-cad.git` (`origin`)
 - **Active Scope**: `addins/autocad/Agy.AutoCadBridge/*`, `addins/inventor/Agy.InventorBridge/*`, `mcp_servers/*`, `skills/autocad-electrical/SKILL.md`, `skills/autodesk-inventor-engineering/*`, `README.md`, `CHANGELOG.md`, `docs/work-status.md`
 - **Protected Scope**: Other 13 CAD/DFM/Robotics skills under `skills/*` and ACADE templates/catalogs
-- **Last Change**: Built and deployed `.NET 10` in-process Add-ins (`Agy.AutoCadBridge.dll` & `Agy.InventorBridge.dll`) and upgraded `autocad-direct` (`v3.0.0`) and `inventor-direct` (`v2.0.0`) to pure Named Pipe JSON-RPC with atomic `Transaction` rollback and zero PowerShell COM dependencies.
-- **Next Step**: Verify end-to-end Named Pipe + `Transaction` commit/rollback tests on live AutoCAD 2027 & Inventor 2027, commit atomically, merge to `main`, and push to `origin`.
+- **Last Change**: Tool optimisation S1–S5: `acade_sheet_state`, `acade_select_devices`, `acade_execute_plan`, auto placement + field terminals/cable markers in circuit macros, secured add-in pipes, `build_bundle.ps1`, tool profile, 26 unit tests.
+- **Next Step**: Build + install add-ins on Windows (`build_bundle.ps1 -Install`), deploy `autocad_mcp_server.py` + `acade_layout.py`, regenerate schemas (`--dump-schemas`), then try `acade_execute_plan` on the demo project with live AutoCAD (UNDO Mark/Back, `vt0001`, `VW01/VW02`).
 
 ## Commit Convention / Quy ước commit (bắt buộc / mandatory)
 

@@ -73,8 +73,8 @@ SPARE_MIN_RATIO   = 0.20
 | Thành phần | Phiên bản / Vị trí | Cách cấu hình |
 | :--- | :--- | :--- |
 | AutoCAD Electrical | 2027 (đã thử); các bản 2024+ cùng API `c:wd_*` | `accoreconsole.exe` tự dò trong `Program Files\Autodesk\AutoCAD 20xx`, ghi đè bằng `ACCORE_PATH` |
-| MCP `autocad-direct` | `mcp_servers/autocad_mcp_server.py` trong repo này (tool schema định nghĩa ngay trong file, mảng `TOOLS`) | Tự tìm Skill tại `../skills/autocad-electrical`; ghi đè bằng `ACADE_SKILL_ROOT`. Xuất lại file JSON schema cho client: `python autocad_mcp_server.py --dump-schemas <thư mục>` |
-| Add-in `Agy.AutoCadBridge` | `addins/autocad/` (.NET 10, Named Pipe) | Nạp vào AutoCAD trước khi gọi MCP |
+| MCP `autocad-direct` | `mcp_servers/autocad_mcp_server.py` **+ `mcp_servers/acade_layout.py`** (phải triển khai cùng nhau); dùng chung `scripts/select_devices.py` của Skill | Tự tìm Skill tại `../skills/autocad-electrical`; ghi đè bằng `ACADE_SKILL_ROOT`. Đặt `ACADE_MCP_PROFILE=electrical` để ẩn tool vẽ tự do (`autocad_draw_entities`) khi làm sơ đồ điện. Xuất lại JSON schema cho client: `python autocad_mcp_server.py --dump-schemas <thư mục>` (xuất theo profile đang đặt). Test: `python -m unittest discover -s mcp_servers/tests` |
+| Add-in `Agy.AutoCadBridge` | `addins/autocad/` (.NET 10, Named Pipe chỉ cho tài khoản Windows hiện tại, từ chối kết nối qua mạng) | Build + cài bundle Autoloader: `powershell -ExecutionPolicy Bypass -File addins\autocad\build_bundle.ps1 -Install` (đóng AutoCAD trước) |
 | Python | 3.10+; `ezdxf` chỉ cần cho busbar CAM và chế độ `--placeholder` | — |
 
 ---

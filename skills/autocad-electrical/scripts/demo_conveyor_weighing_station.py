@@ -875,7 +875,8 @@ def execute_native_manifest(manifest: dict, mdb_path: Path | None = None) -> dic
     """Execute the native ACADE manifest end-to-end via autocad_mcp_server handlers (opens each sheet, draws wires BEFORE symbols)."""
     import sys
 
-    mcp_dir = Path(r"C:\Users\Gaadz\.gemini\config\mcp_servers")
+    # <root>/skills/autocad-electrical/scripts -> <root>/mcp_servers (same layout in the repo and in ~/.gemini/config)
+    mcp_dir = Path(os.environ.get("ACADE_MCP_DIR") or Path(__file__).resolve().parents[3] / "mcp_servers")
     if str(mcp_dir) not in sys.path:
         sys.path.insert(0, str(mcp_dir))
     import autocad_mcp_server as mcp
