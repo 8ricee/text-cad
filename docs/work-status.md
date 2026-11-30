@@ -6,7 +6,8 @@
 - **Protected Scope**: Other 13 CAD/DFM/Robotics skills under `skills/*` and ACADE templates/catalogs
 - **Last Change**: Tool optimisation S1–S5: `acade_sheet_state`, `acade_select_devices`, `acade_execute_plan`, auto placement + field terminals/cable markers in circuit macros, secured add-in pipes, `build_bundle.ps1`, tool profile, 26 unit tests.
 - **Last Live Test (2026-12-01, ACADE 2027)**: see "Windows test results" below; fixes for rollback, wire cutting, placement, project switching, schema format and bundle location.
-- **Next Step**: (1) Hide or shorten repeated visible `LOC`/`INST`/`DESC1` texts inside one circuit (43 overlapping text pairs on the test sheet). (2) Make `_build_symbol_lisp` fail when `wd_insym2` returns nil (it only prints a message today, so a plan can still report `ok`). (3) Run the whole `acade_project_init` and the Gatekeeper on a test project. (4) Build and test the Inventor add-in on Windows (not done).
+- **Second session (2026-12-01)**: `acade_active_project` and the active-project check, fail-closed insertion, per-tool rollback, no component renaming by default, title block order, reports without invented data, fewer text overlaps, `acade_project_init` with several sheets, Inventor `--dump-schemas` + `build_addin.ps1`, 50 unit tests.
+- **Next Step**: (1) Decide which tag format is right: `TEMPLATE_IEC_A3.dwt` has `TAGFMT=-%S%F%N`, §0 and the `.wdp` have `%F%N` (the template is in the protected scope). (2) Install the new Inventor add-in and test its tools live (only built so far). (3) Verify or replace `2313915-120R`; confirm the `RXM4AB2BD` dimensions from the manufacturer drawing. (4) Build the `VMO1_YD6` block, then unlock `STAR_DELTA_3P`. (5) Run the Gatekeeper on a complete project (panel, cable catalog numbers, destination arrows) until it passes. (6) Test the PLC, PSU, SAFETY, panel and report-table tools live.
 
 ## Windows test results / Kết quả thử trên Windows (2026-12-01)
 
@@ -19,8 +20,16 @@
 | 5a. `sheet_state`, dry run, bad MPCB | PASS: `3RV2021-4AA10` rejected, sheet still has 0 objects |
 | 5b. BUS + DOL + VFD | One save confirmed on disk; `VW01/VW02` on the wires. FAIL → fixed: 0.5 mm gap at `vt0001`, VFD text over the DOL cable marker. Retest with two more circuits: gap 0 mm, no new overlap between circuits |
 | 5c. Runtime failure | FAIL → fixed: 11 objects were left after `UNDO Back`. Retest: 0 differences, file not saved |
+| 6. Project check (session 2) | PASS: a single tool call on an unsaved drawing was refused. With the test project set in `LastProj.fil` before AutoCAD started, the original project's `.mdb` did not change |
+| 7. Missing block (session 2) | PASS: no dialog; a single tool and a 3-step plan both rolled back with 0 differences, file not saved |
+| 8. Text overlaps (session 2) | 43 → 1 pair; a VFD drawn after the breaker moved up added none. Vertical pins of the checked devices: 0 mm gap |
+| 9. `acade_project_init` (session 2) | FAIL ("Drawing is busy") → fixed; completed on a 2-sheet project, correct project active and its own `.mdb` created |
+| 10. Reports (session 2) | FAIL → fixed: coil `-K1` renamed to `02KF1`, `DWG_NO` emptied. Retest: `-K1` kept, `orphaned_child_contacts` 3 → 0, `unupdated_titleblocks` 2 → 0 |
+| 11. Gatekeeper (session 2) | Ran on 2/2 sheets. `passed=false`: no panel, no cable catalog numbers, no destination arrows, unconnected coils. `wire_errors=1` appeared after a loose test wire was added (not examined). It also rejects an empty database |
+| 12. Open UNDO group (session 2) | Flag 96 of `wd_retag_update_noprompts` waits for input. Cancelling it left an UNDO group open, which blocked `Back`; closing the group first worked. The shared function does this now, but was only unit-tested for it |
+| 13. Inventor add-in (session 2) | Build PASS (0 warnings), not installed or run |
 
-Test data / Dữ liệu thử: a copy of the MultiPlc project, only sheet 08 was drawn. The original project files did not change. / Bản sao dự án MultiPlc, chỉ vẽ trên sheet 08. Các file của dự án gốc không đổi. ACADE's scratch `.mdb` for the original project (in AppData) was written around the first AutoCAD start and differs from the 2026-11-30 copy; its contents were not compared. / `.mdb` tạm của dự án gốc (trong AppData) đã được ghi quanh lúc mở AutoCAD lần đầu và khác bản 30/11; chưa so nội dung.
+Test data / Dữ liệu thử: a copy of the MultiPlc project (sheet 08, then sheet 09 in session 2) and `_TEST_ProjectInit_20261201` (session 2). The original project files did not change. / Bản sao dự án MultiPlc (sheet 08, phiên 2 thêm sheet 09) và `_TEST_ProjectInit_20261201` (phiên 2). Các file của dự án gốc không đổi. ACADE's scratch `.mdb` for the original project (in AppData) was written around the first AutoCAD start and differs from the 2026-11-30 copy; its contents were not compared. / `.mdb` tạm của dự án gốc (trong AppData) đã được ghi quanh lúc mở AutoCAD lần đầu và khác bản 30/11; chưa so nội dung.
 
 ## Commit Convention / Quy ước commit (bắt buộc / mandatory)
 

@@ -27,6 +27,14 @@ class PlanTests(unittest.TestCase):
             return "OK"
 
         M._eval_in_acad_lisp = lisp
+        self.in_project = True
+        self._orig_state = M._active_project_state
+        M._active_project_state = lambda: {
+            "active_wdp": "C:/p/demo.wdp",
+            "active_drawing": "C:/p/04.dwg",
+            "drawing_in_project": self.in_project,
+            "sheet_count": 2,
+        }
         self._orig = dict(M.HANDLERS)
 
         def fake(name, fail=False):
@@ -42,6 +50,7 @@ class PlanTests(unittest.TestCase):
         self.fake = fake
 
     def tearDown(self):
+        M._active_project_state = self._orig_state
         M.HANDLERS.clear()
         M.HANDLERS.update(self._orig)
 
@@ -103,6 +112,23 @@ class PlanTests(unittest.TestCase):
         self.assertIn("(exit)", lisp)
         self.assertNotIn("AEOPENPROJECT", lisp)
         self.assertEqual(lisp.count("("), lisp.count(")"))
+
+    def test_drawing_outside_active_project_is_refused(self):
+        self.in_project = False
+        res = M.tool_acade_execute_plan({"steps": self.plan()})
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["failed_step"], 1)
+        self.assertIn("not in the active project", res["error"])
+        self.assertEqual([n for n, _ in self.tool_calls], ["autocad_open_or_new"])  # nothing was drawn
+        self.assertTrue(M.tool_acade_execute_plan({"steps": self.plan(), "allow_outside_project": True})["ok"])
+
+    def test_failure_after_mid_plan_save_keeps_saved_work(self):
+        M.HANDLERS["acade_electrical_audit"] = self.fake("acade_electrical_audit", fail=True)
+        steps = self.plan()[:2] + [{"tool": "acade_electrical_audit", "args": {"mdb_path": "a.mdb", "project_dir": "C:/p"}}]
+        res = M.tool_acade_execute_plan({"steps": steps})
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["sheets_saved_before_failure"], 1)
+        self.assertFalse(any("_Back" in c for c in self.lisp_calls))
 
     def test_dry_run(self):
         res = M.tool_acade_execute_plan({"steps": self.plan(), "dry_run": True})

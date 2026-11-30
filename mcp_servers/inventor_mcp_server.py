@@ -111,7 +111,23 @@ def _send(msg: dict[str, Any]) -> None:
     sys.stdout.flush()
 
 
+def dump_schemas(out_dir: Path) -> list[Path]:
+    """Write one <tool>.json per tool as {name, description, parameters} (Antigravity schema cache format)."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written = []
+    for tool in TOOLS:
+        path = out_dir / f"{tool['name']}.json"
+        schema = {"name": tool["name"], "description": tool["description"], "parameters": tool["inputSchema"]}
+        path.write_text(json.dumps(schema, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        written.append(path)
+    return written
+
+
 def main() -> None:
+    if len(sys.argv) == 3 and sys.argv[1] == "--dump-schemas":
+        for path in dump_schemas(Path(sys.argv[2])):
+            print(path)
+        return
     for raw in sys.stdin:
         line = raw.strip()
         if not line:

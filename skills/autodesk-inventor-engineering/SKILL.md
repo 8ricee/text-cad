@@ -42,7 +42,9 @@ Skill chuyên sâu cho **Thiết kế Cơ khí Tham số**, **Kim loại tấm (
 ---
 
 ## 2. MCP Server `inventor-direct` (In-Process `.NET 10` Add-in via Named Pipe)
-- Server: `C:\Users\Gaadz\.gemini\config\mcp_servers\inventor_mcp_server.py` (`v2.0.0`) → Named Pipe `\\.\pipe\agy-inventor-direct` → `Agy.InventorBridge.dll` (chạy trực tiếp bên trong `Inventor.exe`, không qua PowerShell COM).
+- Build add-in: `powershell -ExecutionPolicy Bypass -File addins\inventor\build_addin.ps1` (cần .NET 10 SDK và Inventor 2027). Thêm `-Install` để cài cho người dùng hiện tại (đóng Inventor trước). Nếu đã có bản cũ, bắt buộc thêm `-BackupDir <thư mục chưa tồn tại>`.
+- Xuất JSON schema cho client: `python inventor_mcp_server.py --dump-schemas <thư mục>` (`{name, description, parameters}`).
+- Server: `<config>\mcp_servers\inventor_mcp_server.py` (`v2.0.0`) → Named Pipe `\\.\pipe\agy-inventor-direct` → `Agy.InventorBridge.dll` (chạy trực tiếp bên trong `Inventor.exe`, không qua PowerShell COM).
 - Đủ **6 tools**:
   1. `inventor_status`: Kiểm tra tiến trình Inventor 2027, tài liệu đang mở, `.ipj` hiện hành qua Named Pipe.
   2. `inventor_create_or_open`: Tạo mới `.ipt` (Standard / Sheet Metal), `.iam`, `.idw` từ Template hệ mét `mm` hoặc mở/kích hoạt `.ipj`/file có sẵn.

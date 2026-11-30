@@ -189,8 +189,34 @@ def _eval_in_acad_lisp(lisp_expr: str, timeout_sec: float = 35.0, initial_dwg: P
     return str((res or {}).get("value", ""))
 
 
+LISP_HELPERS = (
+    '(vl-load-com) '
+    '(defun _agy_fail (msg) (setq _agy_msg msg) (exit)) '
+    '(defun _agy_ins (b p s x / e) (setq e (c:wd_insym2 b p s x)) '
+    '(if e e (_agy_fail (strcat "ACADE could not insert block " b " at " (rtos (car p) 2 2) "," (rtos (cadr p) 2 2))))) '
+    '(defun _agy_hide (e tags / a) (setq a (entnext e)) '
+    '(while (and a (= (cdr (assoc 0 (entget a))) "ATTRIB")) '
+    '(if (member (strcase (cdr (assoc 2 (entget a)))) tags) '
+    '(vla-put-Invisible (vlax-ename->vla-object a) :vlax-true)) '
+    '(setq a (entnext a))) (entupd e)) '
+)
+
+
+def _lisp_undo_to(marks_expr: str) -> str:
+    """AutoLISP: repeat UNDO Back until UNDOMARKS == marks_expr, never below it (ACADE adds marks of its own).
+
+    A cancelled ACADE command can leave an UNDO group open (UNDOCTL bit 8); Back cannot pass it, so close it first.
+    """
+    return (
+        '(setq _agy_n 0) (while (and (= 8 (logand 8 (getvar "UNDOCTL"))) (< _agy_n 10)) '
+        '(vl-cmdf "_.UNDO" "_End") (setq _agy_n (1+ _agy_n))) '
+        f'(setq _agy_prev -1) (while (and (> (getvar "UNDOMARKS") {marks_expr}) (/= (getvar "UNDOMARKS") _agy_prev)) '
+        '(setq _agy_prev (getvar "UNDOMARKS")) (vl-cmdf "_.UNDO" "_Back"))'
+    )
+
+
 def _run_acade_lisp_checked(lisp_body: str, req_fns: list[str], auto_save: bool = True, timeout_sec: float = 35.0) -> dict[str, Any]:
-    """Execute ACADE AutoLISP in-process via Named Pipe RPC with atomic UndoMark rollback on error."""
+    """Execute ACADE AutoLISP in-process; on any error undo everything it drew and raise with the reason."""
     tmp_dir = Path(tempfile.gettempdir())
     err_path = tmp_dir / "acade_mcp_err.txt"
     err_path.unlink(missing_ok=True)
@@ -200,15 +226,19 @@ def _run_acade_lisp_checked(lisp_body: str, req_fns: list[str], auto_save: bool 
     post_ps = ' (if _had_iso (progn (setvar "TILEMODE" 0) (setvar "CTAB" "ISO_A3"))) '
     save_s = _lisp_autosave_snippet().strip() if auto_save else ""
     undo_wrapped = (
-        '(setq _agy_udoc (vla-get-ActiveDocument (vlax-get-acad-object))) '
-        '(vla-StartUndoMark _agy_udoc) '
+        '(setq _agy_msg nil _agy_m0 (getvar "UNDOMARKS")) (vl-cmdf "_.UNDO" "_Mark") '
+        '(if (<= (getvar "UNDOMARKS") _agy_m0) (exit)) '
         f'(setq _agy_inner (vl-catch-all-apply (function (lambda () {pre_ms} {lisp_body} {post_ps})))) '
-        '(vla-EndUndoMark _agy_udoc) '
         '(if (vl-catch-all-error-p _agy_inner) '
-        '(progn (vl-cmdf "_.U") (exit))) '
-        f'{save_s}'
+        '(progn (repeat 3 (if (> (getvar "CMDACTIVE") 0) (command))) '
+        f'{_lisp_undo_to("_agy_m0")} {post_ps} '
+        f'(setq _f (open {_lisp_str(str(err_path))} "w")) '
+        '(write-line (strcat (if _agy_msg _agy_msg (vl-catch-all-error-message _agy_inner)) '
+        '(if (= (getvar "UNDOMARKS") _agy_m0) " [rolled back]" " [ROLLBACK INCOMPLETE: do not save this drawing]")) _f) '
+        '(close _f)) '
+        f'(progn {save_s}))'
     )
-    full_expr = f'(progn {_lisp_acade_load()} {guard} (if (not _missing) (progn {undo_wrapped})) (getvar "DWGNAME"))'
+    full_expr = f'(progn {LISP_HELPERS} {_lisp_acade_load()} {guard} (if (not _missing) (progn {undo_wrapped})) (getvar "DWGNAME"))'
     dwg_name = _eval_in_acad_lisp(full_expr, timeout_sec=timeout_sec)
 
     if err_path.exists():
@@ -396,6 +426,62 @@ def _lisp_activate_project(wdp_posix: str) -> str:
     )
 
 
+def _wdp_sheet_paths(wdp_path: Path) -> list[Path]:
+    """Absolute paths of the drawings listed in a .wdp (relative entries resolve against its folder)."""
+    out: list[Path] = []
+    for raw in wdp_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        ln = raw.strip()
+        if ln.lower().endswith(".dwg") and not ln.startswith(("*", "+", "?", "=")):
+            out.append((wdp_path.parent / ln.replace("\\", "/")).resolve())
+    return out
+
+
+def _same_path(a: Path | str, b: Path | str) -> bool:
+    return os.path.normcase(os.path.abspath(str(a))) == os.path.normcase(os.path.abspath(str(b)))
+
+
+def _active_project_state() -> dict[str, Any]:
+    """Active .wdp, active drawing, and whether that drawing is listed in that project."""
+    raw = _eval_in_acad_lisp(
+        f'(progn {_lisp_acade_load()} '
+        '(setq _agy_pd (vl-catch-all-apply (function (lambda () (c:wd_proj_wdp_data))))) '
+        '(strcat (if (and (not (vl-catch-all-error-p _agy_pd)) (= (type _agy_pd) \'LIST) (= (type (car _agy_pd)) \'STR)) (car _agy_pd) "") '
+        '"|" (if (= (getvar "DWGTITLED") 1) (strcat (getvar "DWGPREFIX") (getvar "DWGNAME")) "")))',
+        timeout_sec=30.0,
+    )
+    wdp, _, dwg = raw.partition("|")
+    wdp, dwg = wdp.strip(), dwg.strip()
+    sheets = _wdp_sheet_paths(Path(wdp)) if wdp and Path(wdp).exists() else []
+    return {
+        "active_wdp": wdp or None,
+        "active_drawing": dwg or None,
+        "drawing_in_project": bool(dwg) and any(_same_path(dwg, p) for p in sheets),
+        "sheet_count": len(sheets),
+    }
+
+
+def tool_acade_active_project(args: dict[str, Any]) -> dict[str, Any]:
+    """Report the active ACADE project; with wdp_path, switch to it first and verify the switch."""
+    if not pipe_available(PIPE_NAME, wait_ms=500):
+        raise RuntimeError("AutoCAD is not running with the Agy bridge; open AutoCAD Electrical first.")
+    if args.get("wdp_path"):
+        wdp = Path(args["wdp_path"]).resolve()
+        if wdp.suffix.lower() != ".wdp" or not wdp.exists():
+            raise FileNotFoundError(f"Project file not found: {wdp}")
+        _eval_in_acad_lisp(f'(progn {_lisp_acade_load()} {_lisp_activate_project(wdp.as_posix())} "OK")', timeout_sec=60.0)
+    return _active_project_state()
+
+
+def _require_drawing_in_project() -> None:
+    """Guardrail 15: never draw on a sheet outside the active .wdp (ACADE would use another project's settings and database)."""
+    st = _active_project_state()
+    if not st["drawing_in_project"]:
+        raise RuntimeError(
+            f"Active drawing {st['active_drawing'] or '(unsaved)'} is not in the active project {st['active_wdp'] or '(none)'}. "
+            "Switch with acade_active_project(wdp_path=...), or pass allow_outside_project=true only if the user asked for it."
+        )
+
+
 def tool_acade_project_init(args: dict[str, Any]) -> dict[str, Any]:
     """Initialize a native .wdp project, create schematic/panel .dwg sheets from matching .dwt, stamp WD_M.SHEET & Title Block, and rebuild Scratch DB."""
     project_dir = Path(args["project_dir"]).resolve()
@@ -480,6 +566,8 @@ def tool_acade_project_init(args: dict[str, Any]) -> dict[str, Any]:
         _eval_in_acad_lisp(f'(progn {sync_expr} {_lisp_autosave_snippet().strip()})', timeout_sec=30.0)
         if sp != first_dwg:
             sp_posix = sp.as_posix()
+            # AutoLISP cannot close the drawing it runs in ("Drawing is busy"): go back to the first sheet, then close this one.
+            tool_autocad_open_or_new({"path": str(first_dwg)})
             _eval_in_acad_lisp(
                 f'(vlax-for _d (vla-get-Documents (vlax-get-acad-object)) '
                 f'(if (= (strcase (vl-string-translate "\\\\" "/" (vla-get-FullName _d))) (strcase "{sp_posix}")) '
@@ -561,6 +649,14 @@ def _lisp_trim_wire_under_ent(ent_var: str = "_ent") -> str:
     )
 
 
+# Poles 2..N repeat the tag and location of pole 1 and, at 10-15 mm pole spacing, print over their neighbours.
+SECONDARY_POLE_HIDE = ("TAG2", "LOC", "INST")
+
+
+def _lisp_hide(ent_var: str, tags: tuple[str, ...]) -> str:
+    return f"(_agy_hide {ent_var} (list {' '.join(_lisp_str(t) for t in tags)}))"
+
+
 def _build_symbol_lisp(
     block_name: str,
     pt: list[float],
@@ -568,8 +664,12 @@ def _build_symbol_lisp(
     scale: float = 1.0,
     poles: int = 1,
     pole_spacing: float = 10.0,
+    hide: tuple[str, ...] = (),
 ) -> str:
-    """Build AutoLISP to insert 1-pole or multi-pole (2P/3P/4P) linked IEC symbols and cut all phase wires."""
+    """Build AutoLISP to insert 1-pole or multi-pole (2P/3P/4P) linked IEC symbols and cut all phase wires.
+
+    hide: attributes made invisible after insertion (their values are kept for the ACADE database and reports).
+    """
     bn_up = block_name.upper().removesuffix(".DWG")
     x0, y0 = float(pt[0]), float(pt[1])
     # Guard 0: Enforce Safe Schematic Viewport Drawing Zone (X in [25..405], Y in [12..276], outside Title Block [235..415, 5..45])
@@ -604,10 +704,10 @@ def _build_symbol_lisp(
         p1_attrs.setdefault("TERM02", "2")
 
     mod_exprs = [f'(c:wd_modattrval _ent {_lisp_str(k)} {_lisp_str(str(v))} nil)' for k, v in p1_attrs.items()]
+    hide_expr = f" {_lisp_hide('_ent', hide)}" if hide else ""
     parts = [
-        f"(setq _ent (c:wd_insym2 {_lisp_str(block_name)} '({x0} {y0} 0.0) {scale} nil)) "
-        f"(if (not _ent) (princ \"\\n[ACADE_ERR] wd_insym2 returned nil\\n\") "
-        f"(progn {' '.join(mod_exprs)} (entupd _ent) {_lisp_trim_wire_under_ent('_ent')}))"
+        f"(setq _ent (_agy_ins {_lisp_str(block_name)} '({x0} {y0} 0.0) {scale} nil)) "
+        f"(progn {' '.join(mod_exprs)} (entupd _ent) {_lisp_trim_wire_under_ent('_ent')}{hide_expr})"
     ]
 
     if poles >= 2:
@@ -625,14 +725,14 @@ def _build_symbol_lisp(
             t_top = str(p_idx * 2 + 1)
             t_bot = str(p_idx * 2 + 2)
             parts.append(
-                f"(setq _entp (c:wd_insym2 {_lisp_str(sec_blk)} '({px} {y0} 0.0) {scale} nil)) "
+                f"(setq _entp (_agy_ins {_lisp_str(sec_blk)} '({px} {y0} 0.0) {scale} nil)) "
                 f"(if _entp (progn "
                 f'(c:wd_modattrval _entp "TAG2" {_lisp_str(parent_tag)} nil) '
                 f'(c:wd_modattrval _entp "TERM01" {_lisp_str(t_top)} nil) '
                 f'(c:wd_modattrval _entp "TERM02" {_lisp_str(t_bot)} nil) '
                 f'(c:wd_modattrval _entp "LOC" {_lisp_str(loc_val)} nil) '
                 f'(c:wd_modattrval _entp "INST" {_lisp_str(inst_val)} nil) '
-                f"(entupd _entp) {_lisp_trim_wire_under_ent('_entp')}))"
+                f"(entupd _entp) {_lisp_trim_wire_under_ent('_entp')} {_lisp_hide('_entp', SECONDARY_POLE_HIDE)}))"
             )
         # Mechanical dashed linkage line on LINK layer across all poles (X0 -> X0 + (poles-1)*spacing)
         link_y = y0 - 8.0 if "Q13" in bn_up else y0
@@ -715,7 +815,7 @@ def tool_acade_draw_smart_wires_and_arrows(args: dict[str, Any]) -> dict[str, An
 
     dot_exprs = [
         f'(if (not (ssget "C" \'({float(d[0]) - 0.35} {float(d[1]) - 0.35}) \'({float(d[0]) + 0.35} {float(d[1]) + 0.35}) \'((0 . "INSERT") (2 . "WDDOT")))) '
-        f'(c:wd_insym2 "WDDOT" \'({float(d[0])} {float(d[1])} 0.0) 1.0 nil))'
+        f'(_agy_ins "WDDOT" \'({float(d[0])} {float(d[1])} 0.0) 1.0 nil))'
         for d in dots
     ]
 
@@ -727,12 +827,11 @@ def tool_acade_draw_smart_wires_and_arrows(args: dict[str, Any]) -> dict[str, An
         wno = a.get("wireno", "")
         blk = "HA1S1" if kind == "source" else "HA1D3"
         arrow_exprs.append(
-            f'(setq _a (c:wd_insym2 {_lisp_str(blk)} \'({float(pt[0])} {float(pt[1])} 0.0) 1.0 nil)) '
+            f'(setq _a (_agy_ins {_lisp_str(blk)} \'({float(pt[0])} {float(pt[1])} 0.0) 1.0 nil)) '
             f'(if _a (progn (c:wd_modattrval _a "SIGCODE" {_lisp_str(sig)} nil) '
             f'(c:wd_modattrval _a "WIRENO" {_lisp_str(wno)} nil) (entupd _a)))'
         )
-    if arrows:
-        arrow_exprs.append('(c:wd_retag_update_noprompts 97 nil)')
+    # No wd_retag_update_noprompts here: flag 97 renames every component without a fixed tag (-K7 became -02KF1).
 
     lisp_body = f"{' '.join(reg_exprs)} {' '.join(wire_exprs)} {' '.join(dot_exprs)} {' '.join(arrow_exprs)}"
     return _run_acade_lisp_checked(lisp_body, ["c:wd_wire_quik", "c:wd_insym2", "c:wd_modattrval"], auto_save=auto_save)
@@ -816,7 +915,7 @@ def tool_acade_build_plc_from_csv(args: dict[str, Any]) -> dict[str, Any]:
 
         # Insert real ACADE PLCIO module header block (HP1W--L: TAG, LINE1, LINE2, MFG, CAT, LOC, INST)
         lisp_parts.append(
-            f'(setq _pm (c:wd_insym2 "HP1W--L" \'({mx} {my} 0.0) 1.0 nil)) '
+            f'(setq _pm (_agy_ins "HP1W--L" \'({mx} {my} 0.0) 1.0 nil)) '
             f'(if _pm (progn '
             f'(c:wd_modattrval _pm "TAG" {_lisp_str(mod_tag)} nil) '
             f'(c:wd_modattrval _pm "LINE1" {_lisp_str(f"RACK {rack}")} nil) '
@@ -839,7 +938,7 @@ def tool_acade_build_plc_from_csv(args: dict[str, Any]) -> dict[str, Any]:
 
             # Insert real PLCIO channel block (HP1WA-D: X4TERM_ @ mx - 7.0)
             lisp_parts.append(
-                f'(setq _pc (c:wd_insym2 "HP1WA-D" \'({mx} {cy} 0.0) 1.0 nil)) '
+                f'(setq _pc (_agy_ins "HP1WA-D" \'({mx} {cy} 0.0) 1.0 nil)) '
                 f'(if _pc (progn '
                 f'(c:wd_modattrval _pc "TAGA_" {_lisp_str(addr)} nil) '
                 f'(c:wd_modattrval _pc "TERM_" {_lisp_str(tdesc)} nil) '
@@ -862,7 +961,7 @@ def tool_acade_build_plc_from_csv(args: dict[str, Any]) -> dict[str, Any]:
                 t_strip = str(args.get("terminal_strip") or (f"-X{rack_idx + 1}" if rack_idx > 0 else ("-X3" if is_do_mod else "-X2")))
                 t_num = f"S{slot}.{ch_idx + 1}"
                 lisp_parts.append(
-                    f'(setq _tm (c:wd_insym2 "ht0001" \'({term_x} {cy} 0.0) 1.0 nil)) '
+                    f'(setq _tm (_agy_ins "ht0001" \'({term_x} {cy} 0.0) 1.0 nil)) '
                     f'(if _tm (progn '
                     f'(c:wd_modattrval _tm "TAGSTRIP" {_lisp_str(t_strip)} nil) '
                     f'(c:wd_modattrval _tm "TERM01" {_lisp_str(t_num)} nil) '
@@ -892,7 +991,7 @@ def tool_acade_build_plc_from_csv(args: dict[str, Any]) -> dict[str, Any]:
                     elif blk in ("HSW12", "HSW11", "HPB11", "HPB12"):
                         def_cat = "3SU1150-1HB20-1CG0"
                 lisp_parts.append(
-                    f'(setq _pe (c:wd_insym2 {_lisp_str(blk)} \'({pe_x} {cy} 0.0) 1.0 nil)) '
+                    f'(setq _pe (_agy_ins {_lisp_str(blk)} \'({pe_x} {cy} 0.0) 1.0 nil)) '
                     f'(if _pe (progn '
                     f'(c:wd_modattrval _pe {_lisp_str("TAG2" if (len(blk) >= 4 and blk[3] == "2") else "TAG1")} {_lisp_str(row.get("TAG", ""))} nil) '
                     f'(c:wd_modattrval _pe "MFG" {_lisp_str(def_mfg)} nil) '
@@ -916,7 +1015,7 @@ def tool_acade_build_plc_from_csv(args: dict[str, Any]) -> dict[str, Any]:
                 lisp_parts.append(
                     _set_layer_lisp(_lisp_str(wtype)) +
                     f'(c:wd_wire_quik \'({mx - 7.0} {cy} 0.0) \'({term_x + 1.25} {cy} 0.0) nil) '
-                    f'(setq _tm (c:wd_insym2 "ht0001" \'({term_x} {cy} 0.0) 1.0 nil)) '
+                    f'(setq _tm (_agy_ins "ht0001" \'({term_x} {cy} 0.0) 1.0 nil)) '
                     f'(if _tm (progn '
                     f'(c:wd_modattrval _tm "TAGSTRIP" {_lisp_str(t_strip)} nil) '
                     f'(c:wd_modattrval _tm "TERM01" {_lisp_str(t_num)} nil) '
@@ -939,11 +1038,11 @@ def tool_acade_build_plc_from_csv(args: dict[str, Any]) -> dict[str, Any]:
             for ty in wired_ys[:-1]:
                 lisp_parts.append(
                     f'(if (not (ssget "C" \'({rail_x - 0.35} {ty - 0.35}) \'({rail_x + 0.35} {ty + 0.35}) \'((0 . "INSERT") (2 . "WDDOT")))) '
-                    f'(c:wd_insym2 "WDDOT" \'({rail_x} {ty} 0.0) 1.0 nil))'
+                    f'(_agy_ins "WDDOT" \'({rail_x} {ty} 0.0) 1.0 nil))'
                 )
             arr_blk = "HA1D3" if is_do_mod else "HA1S1"
             lisp_parts.append(
-                f'(setq _ca (c:wd_insym2 {_lisp_str(arr_blk)} \'({rail_x} {top_y} 0.0) 1.0 nil)) '
+                f'(setq _ca (_agy_ins {_lisp_str(arr_blk)} \'({rail_x} {top_y} 0.0) 1.0 nil)) '
                 f'(if _ca (progn (c:wd_modattrval _ca "SIGCODE" {_lisp_str(common_sig)} nil) '
                 f'(c:wd_modattrval _ca "WIRENO" {_lisp_str(common_wno)} nil) (entupd _ca)))'
             )
@@ -1131,22 +1230,36 @@ def tool_acade_run_reports_and_retag(args: dict[str, Any]) -> dict[str, Any]:
         '_mx (/ (+ (car _rp1) (car _rp2)) 2.0) _my (/ (+ (cadr _rp1) (cadr _rp2)) 2.0) '
         '_blk (if (> (abs (- (car _rp2) (car _rp1))) (abs (- (cadr _rp2) (cadr _rp1)))) "WD_WNH" "WD_WNV") '
         '_wno (strcat _sh (if (< _wn 10) "0" "") (itoa _wn)) '
-        '_wb (c:wd_insym2 _blk (list _mx _my 0.0) 1.0 nil)) '
+        '_wb (_agy_ins _blk (list _mx _my 0.0) 1.0 nil)) '
         '(if _wb (progn (c:wd_modattrval _wb "WIRENO" _wno nil) (entupd _wb))) (setq _wn (1+ _wn)))))))))'
+    )
+    # Flag 97 renames components that have no fixed tag and separates child contacts from their coils: only on request.
+    retag = bool(args.get("retag_components", False))
+    tb_update = (
+        '(c:wd_tb_process_one 1 (list (list 1 1 1 1 1 1 1 1 0 0 1 1 1))) '
+        # wd_tb_process_one can leave DWG_NO empty; use the file name in that case.
+        '(if (setq _nss (ssget "X" \'((0 . "INSERT") (2 . "TITLE_BLOCK_A3_BILINGUAL")))) '
+        '(progn (setq _ni 0) (while (< _ni (sslength _nss)) '
+        '(setq _ne (ssname _nss _ni) _na (entnext _ne)) '
+        '(while (and _na (= (cdr (assoc 0 (entget _na))) "ATTRIB")) '
+        '(setq _nd (entget _na)) '
+        '(if (and (= (strcase (cdr (assoc 2 _nd))) "DWG_NO") (= (cdr (assoc 1 _nd)) "")) '
+        '(entmod (subst (cons 1 (vl-filename-base (getvar "DWGNAME"))) (assoc 1 _nd) _nd))) '
+        '(setq _na (entnext _na))) (entupd _ne) (setq _ni (1+ _ni))))) '
     )
     lisp_body = (
         '(setvar "FILEDIA" 0) '
         f'{wnum_lisp} '
         '(command "_AEREBUILDDB") '
-        '(c:wd_retag_update_noprompts 97 nil) '
-        '(c:wd_tb_process_one 1 (list (list 1 1 1 1 1 1 1 1 0 0 1 1 1))) '
+        f'{"(c:wd_retag_update_noprompts 97 nil) " if retag else ""}'
+        f'{tb_update}'
         '(setvar "FILEDIA" 1)'
     )
-    res = _run_acade_lisp_checked(
-        lisp_body,
-        ["c:wd_insym2", "c:wd_modattrval", "c:wd_retag_update_noprompts", "c:wd_tb_process_one"],
-        auto_save=bool(args.get("auto_save", True)),
-    )
+    req_fns = ["c:wd_insym2", "c:wd_modattrval", "c:wd_tb_process_one"]
+    if retag:
+        req_fns.append("c:wd_retag_update_noprompts")
+    res = _run_acade_lisp_checked(lisp_body, req_fns, auto_save=bool(args.get("auto_save", True)))
+    res["components_retagged"] = retag
 
     # Locate .wdp metadata if available so WD_M.SHEET and TITLE_BLOCK_A3_BILINGUAL are deterministically stamped across all sheets
     wdp_descs: dict[str, str] = {}
@@ -1175,7 +1288,8 @@ def tool_acade_run_reports_and_retag(args: dict[str, Any]) -> dict[str, Any]:
         sync_tb_lisp = _lisp_sync_wdm_and_titleblock(sh_str, tb_map)
         tool_autocad_open_or_new({"path": str(sp_path)})
         _run_acade_lisp_checked(
-            f'{sync_tb_lisp} {wnum_lisp} (c:wd_tb_process_one 1 (list (list 1 1 1 1 1 1 1 1 0 0 1 1 1)))',
+            # SHEET is needed before numbering; the second sync restores what wd_tb_process_one overwrites (e.g. DWG_NO).
+            f'{sync_tb_lisp} {wnum_lisp} {tb_update} {sync_tb_lisp}',
             ["c:wd_insym2", "c:wd_modattrval", "c:wd_tb_process_one"],
             auto_save=True,
         )
@@ -1220,29 +1334,8 @@ def tool_acade_place_db_reports_on_drawing(args: dict[str, Any]) -> dict[str, An
     else:
         raise ValueError(f"Unsupported report_type: {report_type}")
 
-    try:
-        raw_rows = _odbc_query_mdb(mdb_path, sql)
-    except Exception:
-        raw_rows = []
-
-    if not raw_rows and report_type == "WIRE_FROM_TO":
-        try:
-            term_rows = _odbc_query_mdb(
-                mdb_path,
-                "SELECT WIRENO, TAGSTRIP, TERM, LOC, INST FROM [TERMS] WHERE WIRENO IS NOT NULL AND WIRENO<>'' ORDER BY WIRENO, TAGSTRIP, TERM",
-            )
-            raw_rows = [[r[0], r[1], r[2], r[3], r[4], "DBU", "0.75", "CTRL_24VDC_DBU_0.75"] for r in term_rows]
-        except Exception:
-            pass
-        if not raw_rows:
-            try:
-                plc_rows = _odbc_query_mdb(
-                    mdb_path,
-                    "SELECT ADDR, TAGNAME, TERM, TERMDESC, DESCA FROM [PLCIO] WHERE ADDR IS NOT NULL AND ADDR<>'' ORDER BY TAGNAME, ADDR",
-                )
-                raw_rows = [[r[0], r[1], r[2], r[3], r[4], "DBU", "0.5", "SIG_PLC_DBU_0.5"] for r in plc_rows]
-            except Exception:
-                pass
+    # Query errors are raised, and there is no substitute data: a report must never show values that are not in the database.
+    raw_rows = _odbc_query_mdb(mdb_path, sql)
 
     if report_type == "BOM":
         db_rows: list[list[str]] = []
@@ -1256,7 +1349,12 @@ def tool_acade_place_db_reports_on_drawing(args: dict[str, Any]) -> dict[str, An
         db_rows = raw_rows
     table_data = [headers] + db_rows
     if len(table_data) == 1:
-        return {"report_type": report_type, "rows": 0, "placed": False}
+        return {
+            "report_type": report_type,
+            "rows": 0,
+            "placed": False,
+            "warnings": [f"{report_type}: the project database has no rows; nothing was placed. Rebuild it (AEREBUILDDB) and check the drawings."],
+        }
 
     # Auto-detect PaperSpace when active drawing is a Layout sheet (TILEMODE == 0) unless explicitly overridden
     target_space = args.get("space")
@@ -1299,7 +1397,7 @@ def tool_acade_insert_cable_and_jumper(args: dict[str, Any]) -> dict[str, Any]:
         blk = c.get("block_name") or ("VW02" if is_child else "VW01")
         tag_attr = "TAG2" if is_child else "TAG1"
         lisp_parts.append(
-            f'(setq _cb (c:wd_insym2 {_lisp_str(blk)} \'({float(pt[0])} {float(pt[1])} 0.0) 1.0 nil)) '
+            f'(setq _cb (_agy_ins {_lisp_str(blk)} \'({float(pt[0])} {float(pt[1])} 0.0) 1.0 nil)) '
             f'(if _cb (progn '
             f'(c:wd_modattrval _cb {_lisp_str(tag_attr)} {_lisp_str(c.get("tag", "-W1"))} nil) '
             f'(c:wd_modattrval _cb "MFG" {_lisp_str(c.get("mfg", ""))} nil) '
@@ -1326,7 +1424,7 @@ def tool_acade_insert_cable_and_jumper(args: dict[str, Any]) -> dict[str, Any]:
             else ""
         )
         lisp_parts.append(
-            f'(setq _tm (c:wd_insym2 {_lisp_str(blk)} \'({float(pt[0])} {float(pt[1])} 0.0) 1.0 nil)) '
+            f'(setq _tm (_agy_ins {_lisp_str(blk)} \'({float(pt[0])} {float(pt[1])} 0.0) 1.0 nil)) '
             f'(if _tm (progn '
             f'(c:wd_modattrval _tm "TAGSTRIP" {_lisp_str(t.get("tagstrip", "-X3"))} nil) '
             f'(c:wd_modattrval _tm "TERM01" {_lisp_str(t.get("term", "1"))} nil) '
@@ -1450,6 +1548,7 @@ def _field_interface_lisp(drops: list[tuple[float, str]], y_term: float, y_cable
             "vt0001",
             [x, y_term],
             {"TAGSTRIP": strip, "TERM01": f"{base}.{cond}", "MFG": "PHOENIX CONTACT", "CAT": pe_cat if is_pe else term_cat, "LOC": "+MAIN_PNL"},
+            hide=("LOC", "INST"),
         ))
         lisp.append(_build_symbol_lisp(
             "VW01" if idx == 0 else "VW02",
@@ -1516,6 +1615,7 @@ def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
                     "ht0001",
                     [40.0, by],
                     {"TAGSTRIP": "-X0", "TERM01": term_lbl, "MFG": "PHOENIX CONTACT", "CAT": "3044199", "LOC": "+MAIN_PNL"},
+                    hide=("LOC", "INST"),
                 )
             )
             arrows.append({"kind": "source", "point": [x_end, by], "sigcode": sig, "wireno": term_lbl})
@@ -1603,7 +1703,7 @@ def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
         sym_lisps.extend([
             _build_symbol_lisp(
                 "VCB11Q13",
-                [x_l1, 226.0],
+                [x_l1, 229.0],  # 3 mm above the old position: pin number "6" printed over the VFD's INST text
                 {"TAG1": q_tag, "MFG": "SIEMENS", "CAT": str(args.get("mpcb_cat", "3RV2021-1JA10")), "LOC": "+MAIN_PNL", "INST": inst, "DESC1": f"MPCB {u_tag}"},
                 poles=3,
                 pole_spacing=15.0,
@@ -1905,8 +2005,7 @@ def _plan_rollback(marks_before: int) -> bool:
     Back never runs once the count is down to marks_before, so earlier work is not undone.
     """
     left = _eval_in_acad_lisp(
-        f'(progn (setq _agy_prev -1) (while (and (> (getvar "UNDOMARKS") {marks_before}) (/= (getvar "UNDOMARKS") _agy_prev)) '
-        '(setq _agy_prev (getvar "UNDOMARKS")) (vl-cmdf "_.UNDO" "_Back")) (itoa (getvar "UNDOMARKS")))',
+        f'(progn {_lisp_undo_to(str(marks_before))} (itoa (getvar "UNDOMARKS")))',
         timeout_sec=120.0,
     )
     return int(left) == marks_before
@@ -1933,7 +2032,11 @@ def tool_acade_execute_plan(args: dict[str, Any]) -> dict[str, Any]:
                 _plan_save()
                 sheets_saved += 1
                 dirty = False
+                # Saved work must not be undone later, and the next tool may switch to another drawing.
+                mark_set = False
             if tool in PLAN_DRAWING_TOOLS and not mark_set:
+                if not args.get("allow_outside_project"):
+                    _require_drawing_in_project()
                 marks_before = _plan_set_mark()
                 mark_set = True
             if "auto_save" in (_tool_schema(tool).get("properties") or {}):
@@ -2087,6 +2190,15 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
     {
+        "name": "acade_active_project",
+        "description": "Report the active ACADE project (.wdp), the active drawing and whether that drawing belongs to the project. With wdp_path, switch to that project first and verify the switch. Call before drawing: acade_execute_plan refuses drawings outside the active project.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"wdp_path": {"type": "string", "description": "Full path of the .wdp to activate (omit to only read the state)."}},
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "acade_project_init",
         "description": "Initialize a native ACADE .wdp project, create .dwg sheets from TEMPLATE_IEC_A3.dwt, activate project, and rebuild Scratch Database.",
         "inputSchema": {
@@ -2206,10 +2318,11 @@ TOOLS = [
     },
     {
         "name": "acade_run_reports_and_retag",
-        "description": "Run project-wide equipotential wire numbering (%S%N), AEREBUILDDB, AEPROJUPDATE, and deterministic Title Block + WD_M.SHEET sync across all sheets.",
+        "description": "Run project-wide equipotential wire numbering (%S%N), AEREBUILDDB, and deterministic Title Block + WD_M.SHEET sync across the given sheets. Component tags are kept unless retag_components=true.",
         "inputSchema": {
             "type": "object",
             "properties": {
+                "retag_components": {"type": "boolean", "default": False, "description": "Let ACADE rename every component without a fixed tag on the active sheet (for example -K7 to -02KF1). This separates child contacts from their coils. Only when the user asked for automatic tags."},
                 "sheet_paths": {"type": "array", "items": {"type": "string"}},
                 "wdp_path": {"type": "string"},
                 "rgf_path": {"type": "string"},
@@ -2258,6 +2371,7 @@ TOOLS = [
                         "required": ["tool"],
                     },
                 },
+                "allow_outside_project": {"type": "boolean", "default": False, "description": "Allow drawing on a sheet outside the active .wdp. Only when the user asked for it."},
                 "dry_run": {"type": "boolean", "default": False},
             },
             "required": ["steps"],
@@ -2311,6 +2425,7 @@ HANDLERS = {
     "autocad_reload_file": tool_autocad_reload_file,
     "autocad_draw_entities": tool_autocad_draw_entities,
     "autocad_audit_and_inspect": tool_autocad_audit_and_inspect,
+    "acade_active_project": tool_acade_active_project,
     "acade_project_init": tool_acade_project_init,
     "acade_insert_schematic_symbol": tool_acade_insert_schematic_symbol,
     "acade_insert_verified_circuit": tool_acade_insert_verified_circuit,
@@ -2394,6 +2509,8 @@ def main() -> None:
                 targs = params.get("arguments") or {}
                 if tname not in HANDLERS or tname not in {t["name"] for t in _active_tools()}:
                     raise ValueError(f"Unknown tool: {tname}")
+                if tname in PLAN_DRAWING_TOOLS or tname == "acade_run_reports_and_retag":  # acade_execute_plan makes this check itself, once per sheet
+                    _require_drawing_in_project()
                 out = HANDLERS[tname](targs)
                 result = {"content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False)}], "isError": False}
             else:

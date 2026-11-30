@@ -13,10 +13,11 @@ Unified repository for **AutoCAD Electrical (ACADE)**, **Autodesk Inventor**, **
   - `urdf/`, `srdf/`, `sdf/` — Robot & simulation model authoring and validation.
 - `addins/` — In-process `.NET 10` (`net10.0-windows`) CAD Add-ins with Named Pipe JSON-RPC & atomic `Transaction` rollback:
   - `autocad/Agy.AutoCadBridge/` — AutoCAD / ACADE 2027 `IExtensionApplication` (`\\.\pipe\agy-autocad-direct`, current-user only, network denied). Build + install: `addins/autocad/build_bundle.ps1 -Install`.
-  - `inventor/Agy.InventorBridge/` — Inventor 2027 `ApplicationAddInServer` (`\\.\pipe\agy-inventor-direct`, current-user only, network denied).
+  - `inventor/Agy.InventorBridge/` — Inventor 2027 `ApplicationAddInServer` (`\\.\pipe\agy-inventor-direct`, current-user only, network denied). Build: `addins/inventor/build_addin.ps1` (`-Install -BackupDir <new folder>` to replace an installed version).
 - `mcp_servers/` — Zero-dependency Stdio → Named Pipe MCP servers:
   - `pipe_client.py` — Win32 `kernel32` Named Pipe JSON-RPC client.
   - `autocad_mcp_server.py` (`autocad-direct` v3.0.0 — AutoCAD `.NET` Transactions + ACADE `c:wd_*` API + `odbc32.dll` `.mdb` queries).
+    - `acade_active_project` reads or switches the active `.wdp`; drawing tools refuse drawings outside it.
     - High-level tools: `acade_execute_plan` (validated batch, one save per sheet, UNDO rollback), `acade_sheet_state` (free columns / tags), `acade_select_devices` (catalog-driven MPCB, contactor, VFD, cable). Layout logic in `acade_layout.py`; unit tests: `python -m unittest discover -s mcp_servers/tests`.
     - `ACADE_MCP_PROFILE=electrical` hides free-form drawing tools; `--dump-schemas <dir>` exports tool JSON schemas.
   - `inventor_mcp_server.py` (`inventor-direct` v2.0.0 — Inventor `.NET` Transactions + in-process iLogic execution).
