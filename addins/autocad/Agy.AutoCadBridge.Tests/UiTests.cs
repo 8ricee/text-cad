@@ -327,7 +327,10 @@ internal static class UiTests
             bool filled = rig.All<TextBox>().Any(b => b.Text == "2AB");
             rig.Host.Handle = null;
             rig.Click("Lấy từ bản vẽ");
-            return filled && rig.Text.Contains("chọn đúng một ký hiệu");
+            bool warned = rig.Text.Contains("chọn đúng một ký hiệu");
+            rig.Host.Handle = "3C4";
+            rig.Click("Lấy từ bản vẽ");
+            return filled && warned && rig.All<TextBox>().Any(b => b.Text == "3C4") && !rig.Text.Contains("chọn đúng một ký hiệu");
         });
 
         yield return ("a release needs every answer, the name, the review and a confirmation", () => WithDraft((rig, draft) =>

@@ -99,7 +99,9 @@ public sealed class PanelHost : IPanelHost
         public bool CanExecute(object? parameter) => true;
 
         // Only shows the panel: it sends nothing to the command line, so it cannot cancel a running command.
-        public void Execute(object? parameter) => Try(() => Show((parameter as RibbonButton)?.CommandParameter as string));
+        // AutoCAD normally passes the button itself; its command parameter is accepted too.
+        public void Execute(object? parameter) =>
+            Try(() => Show(parameter as string ?? (parameter as RibbonCommandItem)?.CommandParameter as string));
     }
 
     [CommandMethod(CommandName, CommandFlags.Session | CommandFlags.NoHistory)]

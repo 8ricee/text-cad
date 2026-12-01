@@ -487,7 +487,10 @@ public sealed class ToolPanel : UserControl
                 pick.Click += (_, _) =>
                 {
                     if (_host.SelectedHandle() is { } handle)
+                    {
                         box.Text = handle;
+                        _result.Children.Clear();  // an older message or preview was about another object
+                    }
                     else
                         ShowMessage(ResultLevel.Warning, "Hãy chọn đúng một ký hiệu trên bản vẽ, rồi bấm lại.");
                 };
