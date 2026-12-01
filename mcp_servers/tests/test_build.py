@@ -332,7 +332,7 @@ class SkillTests(unittest.TestCase):
     def test_structure_links_and_trigger_examples(self):
         import json
         import re
-        for name in ("acade-component-library", "acade-panel-layout"):
+        for name in ("acade-component-library", "acade-panel-layout", "acade-qa-release"):
             folder = self.ROOT / name
             text = (folder / "SKILL.md").read_text(encoding="utf-8")
             with self.subTest(skill=name):

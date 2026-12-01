@@ -41,6 +41,8 @@ Fails closed (passed=False, exit code 2) if ANY metric > 0:
 22. panel_issues (v3.7): components and PLC modules of the schematic against the panel footprints, with their parts.
     An unscreened cable on a frequency converter is listed in engineer_review.
 
+v3.8: check 8 measures the whole visible text and every table, not only the insertion point of the text.
+
 v3.6 also fixes checks 10 and 11 and the sheet count: they used columns that ACADE databases do not have
 (COMP.TERM01, SIG.CODE, FILETIME.FULLFILENAME) and the error was hidden, so they never ran on the database.
 Now any failed query fails the audit.
@@ -92,6 +94,38 @@ def _resolve_accore() -> Path:
 
 ACCORE = _resolve_accore()
 CATALOG_SEED_CSV = Path(__file__).resolve().parent.parent / "templates" / "catalog_master_seed.csv"
+
+
+# Every one of these counts must be 0. Also used by acade_release.py.
+CHECK_KEYS = (
+    "missing_catalog",
+    "duplicate_tags",
+    "orphaned_child_contacts",
+    "wire_errors",
+    "schematic_vs_panel_discrepancy",
+    "family_block_misuse",
+    "pinlist_overuse_or_dup_pins",
+    "cross_sheet_sigcode_mismatch",
+    "duplicate_terminal_numbers",
+    "modelspace_titleblock_violations",
+    "unupdated_titleblocks",
+    "short_circuit_nets",
+    "unprotected_3phase_poles",
+    "wires_piercing_symbols",
+    "open_circuit_loads",
+    "text_or_attr_overflows",
+    "panel_layout_violations",
+    "dwg_not_inspected",
+    "motor_pe_violations",
+    "placeholder_blocks",
+    "standard_mismatches",
+    "stale_database",
+    "wire_type_issues",
+    "part_issues",
+    "terminal_issues",
+    "cable_issues",
+    "panel_issues",
+)
 
 
 def _load_catalog_max_contacts() -> dict[tuple[str, str], int]:
@@ -280,6 +314,13 @@ def project_differences(std: dict[str, Any], cfg: dict[str, Any] | None, wdp: Pa
     return out
 
 
+def outside_sheet(x0: float, y0: float, x1: float, y1: float) -> bool:
+    """True if this box reaches outside the frame or into the title block (0.2 mm tolerance)."""
+    fx0, fx1, fy0, fy1 = FRAME_ZONE
+    tx0, _tx1, _ty0, ty1 = TITLEBLOCK_ZONE
+    return x0 < fx0 - 0.2 or x1 > fx1 + 0.2 or y0 < fy0 - 0.2 or y1 > fy1 + 0.2 or (x1 > tx0 + 0.2 and y0 < ty1 - 0.2)
+
+
 def _audit_dwgs_headless(dwg_paths: list[Path], std: dict[str, Any] | None = None) -> dict[str, list[dict[str, Any]]]:
     """Run headless accoreconsole.exe inspection + Netlist DRC + Cross-Sheet SIGCODE Domain DRC across all project .dwg files."""
     std = std or STANDARD
@@ -322,6 +363,11 @@ def _audit_dwgs_headless(dwg_paths: list[Path], std: dict[str, Any] | None = Non
   (setq _ld (entget (ssname _lwss _li)) _p1 (cdr (assoc 10 _ld)) _p2 (cdr (assoc 11 _ld)))
   (write-line (strcat "WIRE|" (cdr (assoc 8 _ld)) "|" (rtos (car _p1) 2 2) "|" (rtos (cadr _p1) 2 2) "|" (rtos (car _p2) 2 2) "|" (rtos (cadr _p2) 2 2)) _f)
   (setq _li (1+ _li)))))
+(setq _tss (ssget "X" '((0 . "ACAD_TABLE"))) _ti 0)
+(if _tss (while (< _ti (sslength _tss))
+  (setq _td (entget (ssname _tss _ti)) _ti (1+ _ti) _tw 0.0 _th 0.0)
+  (foreach _g _td (cond ((= (car _g) 142) (setq _tw (+ _tw (cdr _g)))) ((= (car _g) 141) (setq _th (+ _th (cdr _g))))))
+  (write-line (strcat "TABLE|" (cdr (assoc 410 _td)) "|" (rtos (cadr (assoc 10 _td)) 2 1) "|" (rtos (caddr (assoc 10 _td)) 2 1) "|" (rtos _tw 2 1) "|" (rtos _th 2 1)) _f)))
 (setq _ss (ssget "X" '((0 . "INSERT"))))
 (if _ss (progn
   (setq _i 0)
@@ -331,7 +377,13 @@ def _audit_dwgs_headless(dwg_paths: list[Path], std: dict[str, Any] | None = Non
     (while (and _an (= (cdr (assoc 0 (entget _an))) "ATTRIB"))
       (setq _ad (entget _an) _ak (strcase (cdr (assoc 2 _ad))) _av (cdr (assoc 1 _ad)) _ap (cdr (assoc 10 _ad)) _fl (cdr (assoc 70 _ad)))
       (if (and (= _sp "Model") (= (logand _fl 1) 0) (/= _av "") (/= _bn "TITLE_BLOCK_A3_BILINGUAL"))
-        (write-line (strcat "VISATT|" _bn "|" _ak "|" (rtos (car _ap) 2 1) "|" (rtos (cadr _ap) 2 1) "|" _av) _f))
+        (progn
+          (setq _bx (textbox _ad) _ra (cdr (assoc 50 _ad)) _xs nil _ys nil)
+          (if _bx (foreach _c (list (car _bx) (list (caadr _bx) (cadar _bx)) (cadr _bx) (list (caar _bx) (cadadr _bx)))
+            (setq _xs (cons (+ (car _ap) (- (* (car _c) (cos _ra)) (* (cadr _c) (sin _ra)))) _xs)
+                  _ys (cons (+ (cadr _ap) (* (car _c) (sin _ra)) (* (cadr _c) (cos _ra))) _ys)))
+            (setq _xs (list (car _ap)) _ys (list (cadr _ap))))
+          (write-line (strcat "VISATT|" _bn "|" _ak "|" (rtos (apply 'min _xs) 2 1) "|" (rtos (apply 'min _ys) 2 1) "|" (rtos (apply 'max _xs) 2 1) "|" (rtos (apply 'max _ys) 2 1) "|" _av) _f)))
       (cond
         ((= _ak "TAG1") (setq _tg _av))
         ((= _ak "P_TAG1") (setq _ptg _av))
@@ -488,17 +540,20 @@ _QUIT _Y
                     mpe_pins.append((parts[1], parts[2], None, None))
                 else:
                     mpe_pins.append((parts[1], parts[2], float(parts[3]), float(parts[4])))
-            elif kind == "VISATT" and len(parts) >= 6 and not is_panel_sheet:
-                ax, ay = float(parts[3]), float(parts[4])
-                fx0, fx1, fy0, fy1 = FRAME_ZONE
-                tx0, _tx1, _ty0, ty1 = TITLEBLOCK_ZONE
-                if ax < fx0 or ax > fx1 or ay < fy0 or ay > fy1 - 0.2 or (ax > tx0 and ay < ty1):
+            elif kind == "VISATT" and len(parts) >= 8 and not is_panel_sheet:
+                box = tuple(float(v) for v in parts[3:7])
+                if outside_sheet(*box):
                     findings["text_or_attr_overflows"].append({
                         "dwg": dp.name,
                         "block": parts[1],
-                        "attr": f"{parts[2]}={parts[5]}",
-                        "coord": [ax, ay],
+                        "attr": f"{parts[2]}={'|'.join(parts[7:])}",
+                        "box": list(box),
                     })
+            elif kind == "TABLE" and len(parts) >= 6 and not (is_panel_sheet and parts[1] == "Model"):
+                tx, ty, tw, th = (float(v) for v in parts[2:6])  # top left corner and size
+                box = (tx, ty - th, tx + tw, ty)
+                if tw <= 0 or th <= 0 or outside_sheet(*box):
+                    findings["text_or_attr_overflows"].append({"dwg": dp.name, "block": "TABLE", "attr": parts[1], "box": list(box)})
             elif kind == "SYM" and len(parts) >= 3:
                 bn, tg = parts[1].strip(), parts[2].strip()
                 tag_issue = acade_standard.tag_error(std, tg)
@@ -818,36 +873,6 @@ $conn.Close()
         if str(dsig.get("SIGCODE", "")).upper() not in seen_sigs:
             sig_issues.append(dsig)
 
-    check_keys = (
-        "missing_catalog",
-        "duplicate_tags",
-        "orphaned_child_contacts",
-        "wire_errors",
-        "schematic_vs_panel_discrepancy",
-        "family_block_misuse",
-        "pinlist_overuse_or_dup_pins",
-        "cross_sheet_sigcode_mismatch",
-        "duplicate_terminal_numbers",
-        "modelspace_titleblock_violations",
-        "unupdated_titleblocks",
-        "short_circuit_nets",
-        "unprotected_3phase_poles",
-        "wires_piercing_symbols",
-        "open_circuit_loads",
-        "text_or_attr_overflows",
-        "panel_layout_violations",
-        "dwg_not_inspected",
-        "motor_pe_violations",
-        "placeholder_blocks",
-        "standard_mismatches",
-        "stale_database",
-        "wire_type_issues",
-        "part_issues",
-        "terminal_issues",
-        "cable_issues",
-        "panel_issues",
-    )
-
     counts = {
         "stale_database": len(stale),
         "wire_type_issues": len(wire_type_issues),
@@ -880,7 +905,7 @@ $conn.Close()
         "motor_pe_violations": len(dwg_findings["motor_pe_violations"]),
         "placeholder_blocks": len(dwg_findings["placeholder_blocks"]),
     }
-    passed = all(counts[k] == 0 for k in check_keys) and dwgs_inspected == counts["dwgs_expected"] and dwgs_inspected > 0
+    passed = all(counts[k] == 0 for k in CHECK_KEYS) and dwgs_inspected == counts["dwgs_expected"] and dwgs_inspected > 0
 
     return {
         "mdb": str(mdb_path.resolve()),

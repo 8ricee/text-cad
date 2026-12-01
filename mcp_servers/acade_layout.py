@@ -210,3 +210,62 @@ def sheet_dump_lisp(out_path: str) -> str:
         "(setq _i (1+ _i))))) "
         '(close _sf) "SHEET_STATE_OK")'
     )
+
+
+# ---- Report tables
+
+TABLE_TEXT_MM = 2.0
+TABLE_CHAR_MM = 1.65  # wide enough for Arial capitals at TABLE_TEXT_MM; the drawn size is measured again in AutoCAD
+TABLE_LINE_MM = 3.4
+TABLE_MARGIN_MM = 0.8
+TABLE_GAP_MM = 5.0
+TABLE_MIN_WRAP_MM = 35.0
+
+
+def table_layout(title: str, headers: list[str], rows: list[list[str]], x: float, y: float,
+                 wrap: int | None = None) -> tuple[list[dict[str, Any]], int]:
+    """(tables to draw, number of rows that fit) inside the safe zone and clear of the title block.
+
+    Rows continue in further tables to the right. Column wrap may become narrower and wrap its text. Every table has
+    x, y, widths, heights and cells; the first two rows are the title and the column names.
+    """
+    x0, x1, y0, y1 = SAFE_ZONE
+    if not (x0 <= x < x1 and y0 < y <= y1):
+        raise ValueError(f"insert ({x:g}, {y:g}) is outside the drawing zone X {x0:g}..{x1:g}, Y {y0:g}..{y1:g}")
+    pad = 2 * TABLE_MARGIN_MM
+    widths = [max(len(str(row[c])) for row in [headers, *rows]) * TABLE_CHAR_MM + pad for c in range(len(headers))]
+    if wrap is not None and sum(widths) > x1 - x:
+        widths[wrap] = x1 - x - (sum(widths) - widths[wrap])
+        if widths[wrap] < TABLE_MIN_WRAP_MM:
+            raise ValueError(f"{title} needs more width than the {x1 - x:g} mm right of X={x:g}: insert it further left")
+    total = sum(widths)
+    if total > x1 - x + 1e-6:
+        raise ValueError(f"{title} is {total:.0f} mm wide, but there are only {x1 - x:g} mm right of X={x:g}: insert it further left")
+
+    def height(row: list[str]) -> float:
+        lines = 1
+        if wrap is not None:
+            per_line = max(1, int((widths[wrap] - pad) / TABLE_CHAR_MM))
+            lines, used = 1, 0
+            for word in str(row[wrap]).split():
+                if used and used + 1 + len(word) > per_line:
+                    lines, used = lines + 1, 0
+                used += len(word) + (1 if used else 0)
+                lines, used = lines + (used - 1) // per_line, (used - 1) % per_line + 1
+        return lines * TABLE_LINE_MM + pad
+
+    tables: list[dict[str, Any]] = []
+    done, left = 0, x
+    while done < len(rows) and left + total <= x1 + 1e-6:
+        over_title = left + total > TITLEBLOCK_ZONE[0] - TITLEBLOCK_CLEARANCE
+        bottom = max(y0, TITLEBLOCK_ZONE[3] + TITLEBLOCK_CLEARANCE) if over_title else y0
+        cells, heights = [[title] + [""] * (len(headers) - 1), headers], [height([""] * len(headers)), height(headers)]
+        while done < len(rows) and y - sum(heights) - height(rows[done]) >= bottom:
+            heights.append(height(rows[done]))
+            cells.append([str(v) for v in rows[done]])
+            done += 1
+        if len(cells) == 2:
+            break
+        tables.append({"x": left, "y": y, "widths": widths, "heights": heights, "cells": cells})
+        left += total + TABLE_GAP_MM
+    return tables, done

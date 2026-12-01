@@ -1,0 +1,12 @@
+[
+  {"prompt": "Dự án ACADE này đã đủ điều kiện phát hành chưa?", "use_skill": true},
+  {"prompt": "So sánh bản R01 với R00 của tủ điện: thiết bị, dây và BOM thay đổi gì?", "use_skill": true},
+  {"prompt": "Phát hành bộ hồ sơ ACADE R00 gồm PDF, BOM và danh sách cáp", "use_skill": true},
+  {"prompt": "Run the Gatekeeper on this ACADE project and list everything that blocks the release", "use_skill": true},
+  {"prompt": "Chuẩn bị checklist FAT cho tủ điện vẽ bằng AutoCAD Electrical", "use_skill": true},
+  {"prompt": "Vẽ thêm mạch khởi động động cơ trên trang 04", "use_skill": false, "expected": "autocad-electrical"},
+  {"prompt": "Gatekeeper báo panel_issues, đặt footprint còn thiếu lên tấm lắp", "use_skill": false, "expected": "acade-panel-layout"},
+  {"prompt": "Thêm mã cầu đấu PE và nguồn datasheet vào catalog", "use_skill": false, "expected": "acade-component-library"},
+  {"prompt": "So sánh hai phiên bản chương trình PLC trong TIA Portal", "use_skill": false, "expected": "siemens-plc-unified-engineering"},
+  {"prompt": "Tạo release v1.11.0 cho repository trên GitHub", "use_skill": false, "expected": "git-project-governance"}
+]

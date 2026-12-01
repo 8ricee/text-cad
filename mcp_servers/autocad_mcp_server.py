@@ -29,8 +29,9 @@ import acade_layout
 import acade_build
 import acade_circuits
 import acade_db
+import acade_release
 
-SERVER_INFO = {"name": "autocad-direct", "version": "3.2.0"}
+SERVER_INFO = {"name": "autocad-direct", "version": "3.3.0"}
 PROTOCOL_VERSION = "2024-11-05"
 PIPE_NAME = "agy-autocad-direct"
 
@@ -1420,11 +1421,64 @@ def tool_acade_run_reports_and_retag(args: dict[str, Any]) -> dict[str, Any]:
     return res
 
 
+def _table_text(value: str) -> str:
+    """Cell text on one line. A space before "=" keeps tags such as =PLC1: AutoCAD reads them as a formula and shows ####.
+
+    Tested on AutoCAD 2027: MTEXT codes do not help, and +, -, @ and leading zeros are kept.
+    """
+    text = " ".join(str(value).split())
+    return f" {text}" if text.startswith("=") else text
+
+
+def _tables_lisp(tables: list[dict[str, Any]], paper: bool) -> str:
+    """Draw tables, read every cell back, and refuse a table that is larger than planned or covers another table."""
+    space = "vla-get-PaperSpace" if paper else "vla-get-ModelSpace"
+    out = [
+        '(if (not (tblsearch "STYLE" "VN_ARIAL")) (entmake (list (cons 0 "STYLE") (cons 100 "AcDbSymbolTableRecord") '
+        '(cons 100 "AcDbTextStyleTableRecord") (cons 2 "VN_ARIAL") (cons 70 0) (cons 40 0.0) (cons 41 1.0) (cons 50 0.0) '
+        '(cons 71 0) (cons 42 2.5) (cons 3 "arial.ttf") (cons 4 "")))) '
+        '(if (not (tblsearch "LAYER" "GRID_TABLE")) (entmake (list (cons 0 "LAYER") (cons 100 "AcDbSymbolTableRecord") '
+        '(cons 100 "AcDbLayerTableRecord") (cons 2 "GRID_TABLE") (cons 70 0) (cons 62 8) (cons 6 "Continuous")))) '
+        f'(setq _sp ({space} (vla-get-ActiveDocument (vlax-get-acad-object))) _boxes nil) '
+        # Tables that are already there (x0 y0 x1 y1).
+        '(defun _agy_box (_o / _a _b) (vla-GetBoundingBox _o (quote _a) (quote _b)) '
+        '(append (mapcar (quote float) (list (car (vlax-safearray->list _a)) (cadr (vlax-safearray->list _a)))) '
+        '(list (car (vlax-safearray->list _b)) (cadr (vlax-safearray->list _b))))) '
+        '(vlax-for _o _sp (if (= (vla-get-ObjectName _o) "AcDbTable") (setq _boxes (cons (_agy_box _o) _boxes)))) '
+    ]
+    for t in tables:
+        rows, cols = len(t["cells"]), len(t["widths"])
+        data = " ".join("(" + " ".join(_lisp_str(_table_text(v)) for v in row) + ")" for row in t["cells"][1:])
+        out.append(
+            f'(setq _t (vla-AddTable _sp (vlax-3d-point {t["x"]:.3f} {t["y"]:.3f} 0.0) {rows} {cols} {t["heights"][0]:.3f} {t["widths"][0]:.3f})) '
+            '(vla-put-RegenerateTableSuppressed _t :vlax-true) (vla-put-Layer _t "GRID_TABLE") '
+            f'(vla-put-HorzCellMargin _t {acade_layout.TABLE_MARGIN_MM}) (vla-put-VertCellMargin _t {acade_layout.TABLE_MARGIN_MM}) '
+            # Row types: 1 data, 2 title, 4 column names.
+            f'(foreach _k (list 1 2 4) (vla-SetTextStyle _t _k "VN_ARIAL") (vla-SetTextHeight _t _k {acade_layout.TABLE_TEXT_MM})) '
+            f"(setq _i 0) (foreach _w '({' '.join(f'{w:.3f}' for w in t['widths'])}) (vla-SetColumnWidth _t _i _w) (setq _i (1+ _i))) "
+            f'(vla-SetText _t 0 0 {_lisp_str(t["cells"][0][0])}) '
+            f"(setq _r 1 _data '({data})) (foreach _row _data (setq _i 0) "
+            '(foreach _v _row (vla-SetText _t _r _i _v) (setq _i (1+ _i))) (setq _r (1+ _r))) '
+            f"(setq _i 0) (foreach _h '({' '.join(f'{h:.3f}' for h in t['heights'])}) (vla-SetRowHeight _t _i _h) (setq _i (1+ _i))) "
+            '(vla-put-RegenerateTableSuppressed _t :vlax-false) (vla-RecomputeTableBlock _t :vlax-true) '
+            '(setq _r 1) (foreach _row _data (setq _i 0) (foreach _v _row '
+            '(if (/= (vla-GetText _t _r _i) _v) (_agy_fail (strcat "AutoCAD changed the table text " _v " to " (vla-GetText _t _r _i)))) '
+            '(setq _i (1+ _i))) (setq _r (1+ _r))) '
+            f'(if (or (> (vla-get-Width _t) {sum(t["widths"]) + 0.5:.3f}) (> (vla-get-Height _t) {sum(t["heights"]) + 0.5:.3f})) '
+            '(_agy_fail (strcat "the table needs more room than planned: " (rtos (vla-get-Width _t) 2 1) " x " (rtos (vla-get-Height _t) 2 1) '
+            f'" mm instead of {sum(t["widths"]):.1f} x {sum(t["heights"]):.1f} mm"))) '
+            '(setq _bx (_agy_box _t)) (foreach _b _boxes (if (and (< (car _bx) (- (caddr _b) 0.1)) (< (car _b) (- (caddr _bx) 0.1)) '
+            '(< (cadr _bx) (- (cadddr _b) 0.1)) (< (cadr _b) (- (cadddr _bx) 0.1))) '
+            '(_agy_fail "the table would cover another table: erase the old one or choose another position"))) '
+            '(setq _boxes (cons _bx _boxes)) ')
+    return "".join(out)
+
+
 def tool_acade_place_db_reports_on_drawing(args: dict[str, Any]) -> dict[str, Any]:
     """Query live Project Scratch .mdb (BOM rollup by MFG+CAT+ASSYCODE, WIRE_FROM_TO+fallback, PLCIO, TERMS) and place dynamic AcDbTable (auto-detects PaperSpace on TILEMODE=0)."""
     mdb_path = Path(args["mdb_path"]).resolve()
     report_type = args.get("report_type", "BOM").upper()
-    insert_pt = args.get("insert") or [232.0, 280.0, 0.0]
+    insert_pt = args.get("insert") or [acade_layout.SAFE_ZONE[0], acade_layout.SAFE_ZONE[3]]
     if not mdb_path.exists():
         raise FileNotFoundError(f"Scratch database not found: {mdb_path}")
 
@@ -1466,14 +1520,24 @@ def tool_acade_place_db_reports_on_drawing(args: dict[str, Any]) -> dict[str, An
         db_rows = acade_build.bom_rows(*(acade_db.table(mdb_path, t) for t in ("components", "terminals", "plc")), parts)
     else:
         db_rows = _odbc_query_mdb(mdb_path, sql)
-    table_data = [headers] + db_rows
-    if len(table_data) == 1:
+    if not db_rows:
         return {
             "report_type": report_type,
             "rows": 0,
             "placed": False,
             "warnings": [f"{report_type}: the project database has no rows; nothing was placed. Rebuild it (AEREBUILDDB) and check the drawings."],
         }
+
+    first, last = int(args.get("first_row") or 1), int(args.get("last_row") or len(db_rows))
+    if not 1 <= first <= last <= len(db_rows):
+        raise ValueError(f"first_row and last_row must be between 1 and {len(db_rows)}")
+    title = report_type.replace("_", " ") + (f" {first}-{last}/{len(db_rows)}" if (first, last) != (1, len(db_rows)) else "")
+    rows = [[str(v) for v in row] for row in db_rows[first - 1:last]]
+    tables, fits = acade_layout.table_layout(title, headers, rows, float(insert_pt[0]), float(insert_pt[1]),
+                                             wrap=2 if report_type == "BOM" else None)
+    if fits < len(rows):  # a report that is cut off must never look complete
+        raise ValueError(f"{report_type} not placed: only {fits} of {len(rows)} rows fit here. Insert it further left, or place "
+                         f"rows {first}-{first + fits - 1} here (last_row) and the rest on another sheet (first_row).")
 
     # Auto-detect PaperSpace when active drawing is a Layout sheet (TILEMODE == 0) unless explicitly overridden
     target_space = args.get("space")
@@ -1485,22 +1549,10 @@ def tool_acade_place_db_reports_on_drawing(args: dict[str, Any]) -> dict[str, An
         except Exception:
             target_space = "ModelSpace"
 
-    draw_res = tool_autocad_draw_entities({
-        "space": target_space,
-        "zoom_extents": False,
-        "auto_save": bool(args.get("auto_save", True)),
-        "entities": [{
-            "type": "table",
-            "layer": "GRID_TABLE",
-            "insert": insert_pt,
-            "rows": len(table_data),
-            "cols": len(headers),
-            "row_height": 6.0,
-            "col_width": 26.0,
-            "data": table_data,
-        }],
-    })
-    return {"report_type": report_type, "rows": len(db_rows), "placed": True, "space": target_space, "draw": draw_res}
+    draw_res = _run_acade_lisp_checked(
+        _tables_lisp(tables, target_space == "PaperSpace"), [], auto_save=bool(args.get("auto_save", True)), timeout_sec=180.0)
+    return {"report_type": report_type, "rows": len(db_rows), "placed_rows": [first, last], "tables": len(tables), "placed": True,
+            "space": target_space, "draw": draw_res}
 
 
 def _catalog_mfg(cat: Any) -> str:
@@ -2687,6 +2739,136 @@ def tool_acade_electrical_audit(args: dict[str, Any]) -> dict[str, Any]:
     return json.loads(proc.stdout.strip())
 
 
+def _wdp_fields(wdp: Path) -> dict[str, str]:
+    descs = _parse_wdp_metadata(wdp)[0]
+    return {name: _titleblock_value(descs, idx) for idx, name in enumerate(TITLEBLOCK_FIELDS, start=1)}
+
+
+def _release_snapshot(wdp: Path, sheets: list[Path], mdb: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(standard of the project, snapshot of its current data). Projects that are not locked to the standard are refused."""
+    std, cfg = acade_standard.load_project(wdp.parent, STANDARD)
+    if not cfg:
+        raise ValueError("The project is not locked to the standard: use acade_project_standard first.")
+    parts = _skill_module("select_devices").load_catalog() + acade_build.load_cables()
+    return std, acade_release.snapshot(wdp, sheets, mdb, _wdp_fields(wdp), cfg["project_code"], parts)
+
+
+def tool_acade_compare_revision(args: dict[str, Any]) -> dict[str, Any]:
+    """Compare the project with an earlier package or snapshot, or save a snapshot. Drawings are never changed."""
+    action = str(args.get("action", "compare"))
+    if action not in ("compare", "save"):
+        raise ValueError("action must be compare or save")
+    wdp, sheets = _project_files(args)
+    _std, snap = _release_snapshot(wdp, sheets, _project_mdb(args, wdp))
+    if action == "save":
+        if not args.get("save_to"):
+            raise ValueError("save_to is required: ask the user where to save the snapshot")
+        path = Path(args["save_to"]).resolve()
+        acade_release.save_snapshot(snap, path)
+        return {"saved": path.as_posix(), "project_code": snap["project_code"], "revision": snap["fields"]["REVISION"]}
+    if args.get("baseline"):
+        baseline = Path(args["baseline"]).resolve()
+    else:
+        issued = acade_release.issued_packages(wdp.parent / acade_release.RELEASE_FOLDER, snap["project_code"])
+        if not issued:
+            raise ValueError("There is no issued package: pass baseline (a package folder or a saved snapshot).")
+        baseline = issued[-1][1]
+    res = acade_release.compare(acade_release.load_snapshot(baseline), snap)
+    limit = max(1, min(int(args.get("limit", 50)), 500))
+    shortened = [kind for kind, rows in res["changes"].items() if any(len(v) > limit for v in rows.values())]
+    res["changes"] = {kind: {k: v[:limit] for k, v in rows.items()} for kind, rows in res["changes"].items()}
+    return {"baseline": baseline.as_posix(), **res, "shortened": shortened}
+
+
+def tool_acade_issue_package(args: dict[str, Any]) -> dict[str, Any]:
+    """check: what blocks a release. prepare: draft package to review. issue: release exactly the approved draft."""
+    R = acade_release
+    action = str(args.get("action", "check"))
+    if action not in ("check", "prepare", "issue"):
+        raise ValueError("action must be check, prepare or issue")
+    wdp, sheets = _project_files(args)
+    note = str(args.get("change_note") or "").strip()
+    root = wdp.parent / R.RELEASE_FOLDER
+    mdb = _project_mdb(args, wdp)
+    standard = tool_acade_project_standard({"wdp_path": str(wdp)})
+    blockers = list(standard["issues"])
+    if not standard["up_to_date"] and not blockers:
+        blockers.append(f"the project is locked to {standard['locked_to']}, installed is {standard['installed']}")
+    blockers += R.project_errors(wdp, sheets, _wdp_fields(wdp))
+
+    snap: dict[str, Any] | None = None
+    try:
+        std, snap = _release_snapshot(wdp, sheets, mdb)
+        name = f"{snap['project_code']}_{snap['fields']['REVISION']}"
+        issued = R.issued_packages(root, snap["project_code"])
+        if action == "issue":
+            draft, manifest = R.find_draft(root, name, str(args.get("release_id") or ""))
+            note = manifest["change_note"]
+        blockers += R.revision_errors(snap["fields"]["REVISION"], issued, note)
+    except (R.ReleaseError, acade_standard.StandardError, acade_db.DatabaseError, OSError, ValueError) as exc:
+        blockers.append(str(exc))
+    res: dict[str, Any] = {"allowed": False, "action": action, "project": wdp.as_posix(), "blockers": blockers}
+    if snap is None:
+        return {**res, "not_checked": ["Gatekeeper", "title blocks and PDF"]}
+
+    # Always a new run on the current files: a result from the caller or the draft is never trusted.
+    gatekeeper = _skill_module("acade_electrical_audit")
+    audit = tool_acade_electrical_audit({"mdb_path": str(mdb), "project_dir": str(wdp.parent)})
+    blockers += R.gatekeeper_errors(audit, len(sheets), gatekeeper.CHECK_KEYS)
+    if blockers:
+        found = [k for k in gatekeeper.CHECK_KEYS if (audit.get("counts") or {}).get(k)]
+        return {**res, "samples": {k: (audit.get("samples") or {}).get(k, [])[:5] for k in found},
+                "not_checked": ["title blocks and PDF"]}
+
+    def read_again() -> dict[str, Any]:
+        return _release_snapshot(wdp, sheets, mdb)[1]
+
+    if R.canonical(read_again()) != R.canonical(snap):
+        raise R.ReleaseError("The project was changed while the Gatekeeper was running: start again.")
+    needed = R.confirmations_needed(audit, snap, R.load_sources())
+    res = {**res, "allowed": True, "project_code": snap["project_code"], "revision": snap["fields"]["REVISION"],
+           "confirmations_needed": needed}
+    if action == "check":
+        return {**res, "not_checked": ["title blocks and PDF (prepare checks them)"]}
+
+    previous = issued[-1][1] if issued else None
+    if action == "prepare":
+        changes = R.compare(R.load_snapshot(previous), snap) if previous else None
+        meta = {
+            "server": SERVER_INFO["version"],
+            "prepared_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "change_note": note,
+            "previous": previous.name if previous else None,
+            "confirmations_needed": needed,
+        }
+        draft, release_id = R.prepare_package(
+            root, wdp, sheets, snap, audit, meta, changes, read_again, std,
+            lambda copy, pdf, work: R.plot_sheet(gatekeeper.ACCORE, copy, pdf, work))
+        return {**res, "draft": draft.as_posix(), "release_id": release_id, "approved_by": snap["fields"]["APPROVED_BY"],
+                "changes": changes["counts"] if changes else "first package",
+                "next": "Show the draft (every PDF, changes.json, reports) and confirmations_needed to the user. "
+                        "Only use answers that the user gives for this release_id."}
+
+    if R.canonical(json.loads((draft / "data.json").read_text(encoding="utf-8"))) != R.canonical(snap):
+        raise R.ReleaseError("The project was changed after the draft was prepared: prepare and review a new draft.")
+    if manifest["rules"] != R.rule_hashes() or manifest["confirmations_needed"] != needed:
+        raise R.ReleaseError("The rules or part data were changed after the draft was prepared: prepare and review a new draft.")
+    if manifest["previous"] != (previous.name if previous else None):
+        raise R.ReleaseError("Another revision was issued after the draft was prepared: prepare and review a new draft.")
+    approval = args.get("approval")
+    errors = R.approval_errors(approval, needed, snap["fields"])
+    if errors:
+        return {**res, "allowed": False, "blockers": errors}
+    final = R.issue_draft(draft, name, {
+        "release_id": args["release_id"],
+        "approved_by": approval["approved_by"].strip(),
+        "confirmations": approval["confirmations"],
+        "recorded_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "note": "Entered through acade_issue_package. This is a record, not an electronic signature.",
+    })
+    return {**res, "issued": final.as_posix(), "release_id": args["release_id"]}
+
+
 PROJECT_ARGS = {
     "project_dir": {"type": "string", "description": "Folder with exactly one .wdp. Omit to use the active ACADE project."},
     "wdp_path": {"type": "string", "description": "Full path of the .wdp, instead of project_dir."},
@@ -2953,13 +3135,15 @@ TOOLS = [
     },
     {
         "name": "acade_place_db_reports_on_drawing",
-        "description": "Query live Project Scratch .mdb (COMP, WFRM2ALL, PLCIO, TERMS) and place dynamic AcDbTable reports (BOM, WIRE_FROM_TO, PLCIO, TERMINAL_PLAN) with auto PaperSpace detection when TILEMODE=0.",
+        "description": "Place a report from the project database as AutoCAD tables on the open sheet (Paper Space if its layout is open). Long reports continue in further tables to the right. Refused, with nothing drawn, if not all rows fit inside the safe zone and clear of the title block and other tables: use first_row/last_row and another sheet. Placed tables are not updated later: erase the old one before placing a new one.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "mdb_path": {"type": "string"},
                 "report_type": {"type": "string", "enum": ["BOM", "WIRE_FROM_TO", "PLCIO", "TERMINAL_PLAN", "CABLE_SUMMARY"], "default": "BOM"},
-                "insert": {"type": "array", "items": {"type": "number"}},
+                "insert": {"type": "array", "items": {"type": "number"}, "description": "Top left corner [x, y]. Default: top left of the safe zone."},
+                "first_row": {"type": "integer", "description": "First report row to place (default 1)."},
+                "last_row": {"type": "integer", "description": "Last report row to place (default: the last one)."},
                 "space": {"type": "string", "enum": ["ModelSpace", "PaperSpace"]},
                 "auto_save": {"type": "boolean", "default": True},
             },
@@ -3027,7 +3211,7 @@ TOOLS = [
     },
     {
         "name": "acade_electrical_audit",
-        "description": "Fail-closed Gatekeeper v3.7 audit on ACADE Project Scratch .mdb and every .dwg sheet listed in the .wdp (Netlist DRC, motor PE pins, PINLIST quota & dup pins, cross-sheet SIGCODE domain DRC, duplicate terminals, wire type data, parts and symbols, terminals, cables and cores, schematic against panel, out-of-date database, Title Block). Fails if any sheet cannot be inspected or any query fails. engineer_review lists points an engineer must still confirm.",
+        "description": "Fail-closed Gatekeeper v3.8 audit on ACADE Project Scratch .mdb and every .dwg sheet listed in the .wdp (Netlist DRC, motor PE pins, PINLIST quota & dup pins, cross-sheet SIGCODE domain DRC, duplicate terminals, wire type data, parts and symbols, terminals, cables and cores, schematic against panel, out-of-date database, Title Block). Fails if any sheet cannot be inspected or any query fails. engineer_review lists points an engineer must still confirm.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -3154,6 +3338,44 @@ TOOLS = [
             },
         },
     },
+    {
+        "name": "acade_compare_revision",
+        "description": "compare: differences between an earlier issued package or snapshot and the current project: components, pins, wires and cable cores, terminals, PLC I/O, panel, signals, BOM, title block data and files. The database must be up to date, and the package or snapshot unchanged. Graphics are not compared: look at every sheet in compare_by_eye. save: write a snapshot of the current data to a new file. Drawings are never changed.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                **PROJECT_ARGS,
+                "mdb_path": MDB_ARG,
+                "action": {"type": "string", "enum": ["compare", "save"], "default": "compare"},
+                "baseline": {"type": "string", "description": "Issued package folder or saved snapshot .json. Omit to use the last issued package."},
+                "save_to": {"type": "string", "description": "save: new .json file. Ask the user where; a file is never replaced."},
+                "limit": {"type": "integer", "default": 50, "description": "Rows per list (1-500); shortened lists are named."},
+            },
+        },
+    },
+    {
+        "name": "acade_issue_package",
+        "description": "Release an ACADE project. check (read-only): everything that blocks a release. prepare: build a draft in 03_Issued_PDF (one A3 PDF per sheet, reports, changes, FAT checklist, source files) and return its release_id. issue: release exactly that draft if nothing changed. Every action runs the Gatekeeper again. Show the draft and every item of confirmations_needed to the user first. approval must contain only what the user answered for this release_id: never fill it in, reuse it or guess a name. Issued packages are never replaced. This is not an electronic signature or a safety approval.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                **PROJECT_ARGS,
+                "mdb_path": MDB_ARG,
+                "action": {"type": "string", "enum": ["check", "prepare", "issue"], "default": "check"},
+                "change_note": {"type": "string", "description": "check/prepare: why this revision is made, from the user. Required after the first package, or if the first one is not R00."},
+                "release_id": {"type": "string", "description": "issue: full id returned by prepare."},
+                "approval": {
+                    "type": "object",
+                    "description": "issue: the user's own answers.",
+                    "properties": {
+                        "approved_by": {"type": "string", "description": "The APPROVED_BY of the title block."},
+                        "confirmations": {"type": "object", "description": "{key of confirmations_needed: who confirmed it and how, or why it does not apply}"},
+                    },
+                    "required": ["approved_by", "confirmations"],
+                },
+            },
+        },
+    },
 ]
 
 HANDLERS = {
@@ -3186,6 +3408,8 @@ HANDLERS = {
     "acade_sync_signals": tool_acade_sync_signals,
     "acade_manage_terminals": tool_acade_manage_terminals,
     "acade_manage_cables": tool_acade_manage_cables,
+    "acade_compare_revision": tool_acade_compare_revision,
+    "acade_issue_package": tool_acade_issue_package,
 }
 
 
