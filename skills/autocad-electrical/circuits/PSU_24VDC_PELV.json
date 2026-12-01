@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "circuit_type": "PSU_24VDC_PELV",
-  "version": "1.0.0",
-  "description": "24 VDC supply with a 2-pole MCB. 0 V is bonded to PE (PELV) and both outputs end in source arrows.",
+  "version": "1.1.0",
+  "description": "24 VDC supply with a 2-pole MCB. 0 V is bonded to PE (PELV) through a link terminal, and both outputs end in source arrows.",
   "extents": {"x_lo": -6, "x_hi": 84, "y_lo": 76, "y_hi": 276},
-  "defaults": {"mcb_tag": "-Q3", "psu_tag": "-G1", "inst": "=MAIN", "phase": "L1", "sig_24v": "BUS_24VDC_PELV", "sig_0v": "BUS_0VDC_PELV", "wno_24v": "+24VDC", "wno_0v": "0VDC", "desc1": "POWER SUPPLY 24VDC PELV"},
+  "defaults": {"mcb_tag": "-Q3", "psu_tag": "-G1", "inst": "=MAIN", "phase": "L1", "sig_24v": "BUS_24VDC_PELV", "sig_0v": "BUS_0VDC_PELV", "wno_24v": "+24VDC", "wno_0v": "0VDC", "desc1": "POWER SUPPLY 24VDC PELV", "pelv_strip": "-X0", "pelv_term": "0V-PE"},
   "choices": {"phase": ["L1", "L2", "L3"]},
   "fixed_parts": {"psu_mcb": "5SL6210-7"},
   "coordinates": {"y_g": 125, "x_l": "x0+8", "x_n": "x0+21", "x_pe": "x0+34", "x_24v": "x0+12", "x_0v": "x0+30", "x_bond": "x0+46"},
@@ -33,9 +33,11 @@
   ],
   "symbols": [
     {"block": "VCB11Q13", "point": ["x_l", 222], "attributes": {"TAG1": "{mcb_tag}", "CAT": "{psu_mcb}", "LOC": "+MAIN_PNL", "INST": "{inst}", "DESC1": "MCB 2P 10A {psu_tag}"}, "poles": 2, "pole_spacing": 13},
+    {"block": "VT1001", "point": ["x_bond", 108], "attributes": {"TAGSTRIP": "{pelv_strip}", "TERM01": "{pelv_term}", "LOC": "+MAIN_PNL", "INST": "{inst}"}, "hide": ["LOC", "INST"]},
     {"block": "VG1_PSU_24V", "point": ["x0", "y_g"], "attributes": {"TAG1": "{psu_tag}", "CAT": "{psu_cat}", "LOC": "+MAIN_PNL", "INST": "{inst}", "DESC1": "{desc1}"}}
   ],
   "warnings": [
-    "{psu_tag}: the 24 VDC outputs are drawn as 0.75 mm2. Check the size and the output protection against the output current."
+    "{psu_tag}: the 24 VDC outputs are drawn as 0.75 mm2. Check the size and the output protection against the output current.",
+    "The 0V-PE link of {psu_tag} is a terminal where the wire number changes, so PE and 0 V keep their own numbers. Choose its part (a removable link) and check the bonding conductor."
   ]
 }

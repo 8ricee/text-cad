@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "circuit_type": "SAFETY_3SK1_2CH",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Two-channel emergency stop with a 3SK1 safety relay. A safety engineer must confirm the design.",
   "extents": {"x_lo": -14, "x_hi": 74, "y_lo": 80, "y_hi": 256},
   "defaults": {"estop_tag": "-S10", "safety_tag": "-K_SAF1", "inst": "=SAFETY"},
@@ -27,9 +27,9 @@
     {"p1": ["x_fb", "y_k+18"], "p2": ["x_y", "y_k+18"], "layer": "SAFE_24VDC_YE_0.75"}
   ],
   "arrows": [
-    {"kind": "destination", "point": ["x_a1", 250], "sigcode": "BUS_24VDC_PELV", "wireno": "+24VDC"},
-    {"kind": "destination", "point": ["x_en", 250], "sigcode": "BUS_24VDC_PELV", "wireno": "+24VDC"},
-    {"kind": "destination", "point": ["x_a1", 86], "sigcode": "BUS_0VDC_PELV", "wireno": "0VDC"},
+    {"kind": "destination", "point": ["x_a1", 250], "sigcode": "BUS_24VDC_PELV"},
+    {"kind": "destination", "point": ["x_en", 250], "sigcode": "BUS_24VDC_PELV"},
+    {"kind": "destination", "point": ["x_a1", 86], "sigcode": "BUS_0VDC_PELV"},
     {"kind": "source", "point": ["x_en", 86], "sigcode": "SAFE_24VDC_EN", "wireno": "+24V_SAFE"}
   ],
   "symbols": [

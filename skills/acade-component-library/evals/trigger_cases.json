@@ -1,0 +1,12 @@
+[
+  {"prompt": "Thêm cầu đấu PE của Phoenix vào catalog ACADE, đây là datasheet", "use_skill": true},
+  {"prompt": "acade_insert_verified_circuit báo cable_cat không có trong cable_catalog.csv, bổ sung cáp 4G10 của Lapp", "use_skill": true},
+  {"prompt": "Kiểm tra lại các mã VERIFIED=N trong thư viện tủ điện", "use_skill": true},
+  {"prompt": "Add the pin list and footprint size of this Schneider relay to the ACADE catalog", "use_skill": true},
+  {"prompt": "Những linh kiện nào trong thư viện ACADE chưa có nguồn datasheet?", "use_skill": true},
+  {"prompt": "Vẽ mạch khởi động trực tiếp cho động cơ 4 kW trên trang 04", "use_skill": false, "expected": "autocad-electrical"},
+  {"prompt": "Sắp xếp lại MPCB và biến tần trên tấm lắp 740x1140", "use_skill": false, "expected": "acade-panel-layout"},
+  {"prompt": "Viết chương trình SCL đọc cảm biến cho S7-1500", "use_skill": false, "expected": "siemens-plc-unified-engineering"},
+  {"prompt": "Tìm bu lông M6 có sẵn file STEP", "use_skill": false, "expected": "step-parts"},
+  {"prompt": "Chạy Gatekeeper cho dự án ACADE", "use_skill": false, "expected": "autocad-electrical"}
+]

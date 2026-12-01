@@ -7,6 +7,7 @@ Runs on any OS without AutoCAD and cross-checks:
   - documents  : wire layers (cad-layers-and-colors.md), folders and sheet names (cad-project-naming)
   - circuits   : circuits/*.json: structure, wire layers, fixed parts and their symbols
   - code       : no repeated zones or wire layer filter, no wire layer outside the standard
+  - cables     : cable_catalog.csv: cores, size, screen, source and dates
   - families   : catalog FAMILY, PLC LOC and WIRETYPE are codes of the standard
   (The .dwt templates cannot be read here; the Gatekeeper checks WD_M in the drawings.)
   - catalog    : one ASSYCODE per row, no ';' in COILPINS, MFG upper case, MPCB IR_RANGE_A present,
@@ -33,6 +34,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+import acade_build
 import acade_circuits
 import acade_db
 import acade_standard
@@ -301,6 +303,9 @@ def main() -> None:
     check_sources(rep, std, mcp_dir / "autocad_mcp_server.py", mcp_dir / "acade_layout.py",
                   SKILL_DIR / "scripts" / "acade_electrical_audit.py")
     check_circuits(rep, std, cat_rows, SKILL_DIR / "circuits")
+    for row in acade_build.load_cables():
+        for msg in acade_build.cable_row_errors(row):
+            rep.err(f"cable {row.get('CAT')}", msg)
     check_families(rep, std, cat_rows)
     check_catalog(rep, cat_rows, read_csv(args.footprints))
     plc_rows = read_csv(args.plc_csv)

@@ -1,15 +1,16 @@
 {
   "schema_version": 1,
   "circuit_type": "BUS_3PH_N_PE",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Five busbars from terminals -X0 to source arrows.",
+  "defaults": {"inst": "=MAIN"},
   "numbers": {"x_end": 395},
   "wires": [
-    {"p1": [42, "y_L1"], "p2": ["x_end", "y_L1"], "role": "L1", "size": "panel"},
-    {"p1": [42, "y_L2"], "p2": ["x_end", "y_L2"], "role": "L2", "size": "panel"},
-    {"p1": [42, "y_L3"], "p2": ["x_end", "y_L3"], "role": "L3", "size": "panel"},
-    {"p1": [42, "y_N"], "p2": ["x_end", "y_N"], "role": "N", "size": "panel"},
-    {"p1": [42, "y_PE"], "p2": ["x_end", "y_PE"], "role": "PE", "size": "panel"}
+    {"p1": [41.25, "y_L1"], "p2": ["x_end", "y_L1"], "role": "L1", "size": "panel"},
+    {"p1": [41.25, "y_L2"], "p2": ["x_end", "y_L2"], "role": "L2", "size": "panel"},
+    {"p1": [41.25, "y_L3"], "p2": ["x_end", "y_L3"], "role": "L3", "size": "panel"},
+    {"p1": [41.25, "y_N"], "p2": ["x_end", "y_N"], "role": "N", "size": "panel"},
+    {"p1": [41.25, "y_PE"], "p2": ["x_end", "y_PE"], "role": "PE", "size": "panel"}
   ],
   "arrows": [
     {"kind": "source", "point": ["x_end", "y_L1"], "sigcode": "BUS_L1_400VAC", "wireno": "L1"},
@@ -19,10 +20,10 @@
     {"kind": "source", "point": ["x_end", "y_PE"], "sigcode": "BUS_PE", "wireno": "PE"}
   ],
   "symbols": [
-    {"block": "ht0001", "point": [40, "y_L1"], "attributes": {"TAGSTRIP": "-X0", "TERM01": "L1", "CAT": "{terminal_cat}", "LOC": "+MAIN_PNL"}, "hide": ["LOC", "INST"]},
-    {"block": "ht0001", "point": [40, "y_L2"], "attributes": {"TAGSTRIP": "-X0", "TERM01": "L2", "CAT": "{terminal_cat}", "LOC": "+MAIN_PNL"}, "hide": ["LOC", "INST"]},
-    {"block": "ht0001", "point": [40, "y_L3"], "attributes": {"TAGSTRIP": "-X0", "TERM01": "L3", "CAT": "{terminal_cat}", "LOC": "+MAIN_PNL"}, "hide": ["LOC", "INST"]},
-    {"block": "ht0001", "point": [40, "y_N"], "attributes": {"TAGSTRIP": "-X0", "TERM01": "N", "CAT": "{terminal_cat}", "LOC": "+MAIN_PNL"}, "hide": ["LOC", "INST"]},
-    {"block": "ht0001", "point": [40, "y_PE"], "attributes": {"TAGSTRIP": "-X0", "TERM01": "PE", "CAT": "{terminal_cat}", "LOC": "+MAIN_PNL"}, "hide": ["LOC", "INST"]}
+    {"block": "ht0001", "point": [40, "y_L1"], "attributes": {"TAGSTRIP": "-X0", "TERM01": "L1", "CAT": "{terminal_cat}", "LOC": "+MAIN_PNL", "INST": "{inst}"}, "hide": ["LOC", "INST"]},
+    {"block": "ht0001", "point": [40, "y_L2"], "attributes": {"TAGSTRIP": "-X0", "TERM01": "L2", "CAT": "{terminal_cat}", "LOC": "+MAIN_PNL", "INST": "{inst}"}, "hide": ["LOC", "INST"]},
+    {"block": "ht0001", "point": [40, "y_L3"], "attributes": {"TAGSTRIP": "-X0", "TERM01": "L3", "CAT": "{terminal_cat}", "LOC": "+MAIN_PNL", "INST": "{inst}"}, "hide": ["LOC", "INST"]},
+    {"block": "ht0001", "point": [40, "y_N"], "attributes": {"TAGSTRIP": "-X0", "TERM01": "N", "CAT": "{terminal_cat}", "LOC": "+MAIN_PNL", "INST": "{inst}"}, "hide": ["LOC", "INST"]},
+    {"block": "ht0001", "point": [40, "y_PE"], "attributes": {"TAGSTRIP": "-X0", "TERM01": "PE", "CAT": "{pe_terminal_cat?}", "LOC": "+MAIN_PNL", "INST": "{inst}"}, "hide": ["LOC", "INST"]}
   ]
 }

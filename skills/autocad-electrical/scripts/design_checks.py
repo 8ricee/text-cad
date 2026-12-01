@@ -15,6 +15,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+import acade_build
 import acade_circuits
 import acade_db
 import acade_standard
@@ -70,6 +71,29 @@ def terminal_errors(catalog: list[dict[str, str]], cat: Any, name: str = "termin
     return errors
 
 
+def pe_terminal_errors(catalog: list[dict[str, str]], cat: Any) -> list[str]:
+    """A PE conductor needs a protective earth terminal, not a feed-through terminal."""
+    errors = terminal_errors(catalog, cat, "pe_terminal_cat")
+    row = find_part(catalog, cat)
+    if row and not acade_build.is_pe_terminal(row):
+        errors.append(f"pe_terminal_cat '{cat}' is not a protective earth terminal ({row['DESCRIPTION']})")
+    return errors
+
+
+def cable_errors(cat: Any, size: float | None) -> list[str]:
+    """A motor cable needs three numbered cores and a green-yellow core in the calculated size."""
+    row = next((r for r in acade_build.load_cables() if r["CAT"].upper() == str(cat).strip().upper()), None)
+    if row is None:
+        return [f"cable_cat '{cat}' is not in cable_catalog.csv"]
+    cores = row["CORES"].split(";")
+    errors = [f"cable_cat '{cat}' is VERIFIED=N"] if row["VERIFIED"] != "Y" else []
+    if len(cores) - 1 < 3 or acade_build.PE_CORE not in cores:
+        errors.append(f"cable_cat '{cat}' has cores {', '.join(cores)}; a motor needs 3 cores and {acade_build.PE_CORE}")
+    if size is not None and float(row["SIZE_MM2"]) != size:
+        errors.append(f"cable_cat '{cat}' has {row['SIZE_MM2']} mm2 cores, but motor_cable_mm2 is {size:g}")
+    return errors
+
+
 def protection_rating(row: dict[str, str]) -> float | None:
     rng = row.get("IR_RANGE_A", "")
     return _num(rng.split("-", 1)[1]) if "-" in rng else sel._amps(row.get("RATING2", ""))
@@ -121,6 +145,8 @@ def power_circuit_errors(ctype: str, args: dict[str, Any], catalog: list[dict[st
         else:
             _screen(errors, table, "bus conductor", amps, panel, args)
         errors += terminal_errors(catalog, args.get("terminal_cat"))
+        if args.get("pe_terminal_cat"):
+            errors += pe_terminal_errors(catalog, args["pe_terminal_cat"])
         return errors
 
     if ctype == "PSU_24VDC_PELV":
@@ -194,7 +220,9 @@ def power_circuit_errors(ctype: str, args: dict[str, Any], catalog: list[dict[st
                 cos_phi=_num(motor.get("RATING4")) or 0.85)
     errors += terminal_errors(catalog, args.get("terminal_cat"))
     if args.get("pe_terminal_cat"):  # optional: without it the circuit is drawn with a warning and no PE part number
-        errors += terminal_errors(catalog, args["pe_terminal_cat"], "pe_terminal_cat")
+        errors += pe_terminal_errors(catalog, args["pe_terminal_cat"])
+    if args.get("cable_cat"):
+        errors += cable_errors(args["cable_cat"], cable)
     return errors
 
 

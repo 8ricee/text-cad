@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "circuit_type": "DOL_3P",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "DOL feeder: MPCB, contactor main contacts, terminals, cable and motor. Wires below the terminals have the motor cable size.",
   "extents": {"x_lo": -43, "x_hi": 36, "y_lo": 66, "y_hi": 276},
   "defaults": {"mpcb_tag": "-Q2", "contactor_tag": "-K1", "motor_tag": "-M1", "inst": "=PLC1", "desc1": "MOTOR 3P DOL"},

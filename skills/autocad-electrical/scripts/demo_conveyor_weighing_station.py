@@ -927,7 +927,10 @@ def execute_native_manifest(manifest: dict, mdb_path: Path | None = None) -> dic
     panel_res = None
     if mdb_path and mdb_path.exists():
         mcp.tool_autocad_open_or_new({"path": str(proj_dir / "07_DEMO-EL-LAY-PanelLayout.dwg")})
-        panel_res = mcp.tool_acade_sync_panel_footprints({"mdb_path": str(mdb_path), "run_aefootprint": True})
+        panel_res = mcp.tool_acade_sync_panel_footprints({
+            "mdb_path": str(mdb_path), "dry_run": False,
+            "enclosure_size": {"width_mm": 800, "height_mm": 1200, "plate_width_mm": 740, "plate_height_mm": 1140},
+        })
 
     ordered_sheet_names = [s["file"] for s in (manifest["project_init"].get("sheets") or [])] or [
         "01_DEMO-EL-SCH-CoverAndIndex.dwg",

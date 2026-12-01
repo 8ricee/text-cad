@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "circuit_type": "VFD_3P",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "VFD feeder: input protection, VFD, terminals, cable and motor. Wires below the terminals have the motor cable size.",
   "extents": {"x_lo": -15, "x_hi": 64, "y_lo": 56, "y_hi": 276},
   "defaults": {"mpcb_tag": "-Q6", "vfd_tag": "-U1", "motor_tag": "-M2", "inst": "=PLC1", "desc1": "VFD"},

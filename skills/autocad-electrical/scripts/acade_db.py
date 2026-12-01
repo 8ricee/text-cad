@@ -18,12 +18,16 @@ import acade_standard
 REVIEW_SYMBOLS = {("VMS1NA21F", "VCB11Q13"), ("VSW12", "VPB12")}
 
 SEARCHES: dict[str, tuple[str, tuple[str, ...]]] = {
-    "components": ("COMP", ("DWGIX", "PAR1_CHLD2", "TAGNAME", "DESC1", "MFG", "CAT", "INST", "LOC", "BLOCK", "REF", "HDL")),
+    "components": ("COMP", ("DWGIX", "PAR1_CHLD2", "TAGNAME", "DESC1", "MFG", "CAT", "ASSYCODE", "INST", "LOC", "BLOCK",
+                            "CATEGORY", "REF", "HDL")),
     "pins": ("COMPPINS", ("DWGIX", "TAGNAME", "TERM", "WIRENO", "HDL")),
-    "wires": ("WFRM2ALL", ("WIRENO", "NAM1", "PIN1", "NAM2", "PIN2", "WLAY1", "WLAY2", "CBL", "CBL_WCLR")),
+    "wires": ("WFRM2ALL", ("WIRENO", "NAM1", "PIN1", "NAM2", "PIN2", "WLAY1", "WLAY2", "CBL", "CBL_WCLR", "CBL_HDL", "CBL_DWGIX")),
     "cables": ("WFRM2ALL", ("CBL", "CBL_WCLR", "WIRENO", "NAM1", "PIN1", "NAM2", "PIN2", "WLAY1")),
-    "terminals": ("TERMS", ("DWGIX", "TAGSTRIP", "TERM", "WIRENO", "INST", "LOC", "MFG", "CAT", "REF", "HDL")),
-    "plc": ("PLCIO", ("DWGIX", "TAGNAME", "ADDR", "TERM", "DESCA", "DESCB", "WIRENO", "MFG", "CAT", "HDL")),
+    "terminals": ("TERMS", ("DWGIX", "TAGSTRIP", "TERM", "WIRENO", "INST", "LOC", "MFG", "CAT", "ASSYCODE", "BLOCK", "LNUMBER",
+                            "JUMPER_ID", "REF", "HDL")),
+    "plc": ("PLCIO", ("DWGIX", "TAGNAME", "ADDR", "TERM", "DESCA", "DESCB", "WIRENO", "MFG", "CAT", "INST", "LOC", "HDL")),
+    "panel": ("PNLCOMP", ("DWGIX", "TAGNAME", "MFG", "CAT", "INST", "LOC", "BLOCK", "HDL")),
+    "panel_terminals": ("PNLTERM", ("DWGIX", "TAGSTRIP", "TERM", "MFG", "CAT", "INST", "LOC", "HDL")),
     "signals": ("SIG", ("DWGIX", "SIGCODE", "TYP", "WIRENO", "REF", "HDL")),
     "wire_types": ("WIRETYPE", ("DWGIX", "LAYNAME", "WIRECOLOR", "WIRESIZE")),
     "drawings": ("FILETIME", ("DWGIX", "DWGNAME", "SH", "STAMP", "WSTAMP")),
@@ -200,7 +204,8 @@ def part_issues(catalog: list[dict[str, str]], components: list[dict[str, str]])
     errors: list[str] = []
     review: list[str] = []
     for c in components:
-        if c["PAR1_CHLD2"] != "1" or not c["CAT"]:  # a missing part number has its own check
+        # Missing part numbers and cables (cable_catalog.csv, see acade_build.cable_issues) have their own checks.
+        if c["PAR1_CHLD2"] != "1" or not c["CAT"] or c.get("CATEGORY") == "C":
             continue
         row, where = parts.get(c["CAT"].upper()), f"{c['TAGNAME']} ({c['CAT']})"
         if row is None:

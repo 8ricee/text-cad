@@ -35,6 +35,12 @@ Fails closed (passed=False, exit code 2) if ANY metric > 0:
 19. part_issues (v3.6): a parent's part is not in the catalog, is VERIFIED=N, or has another MFG or symbol there.
     Known symbol differences of the approved circuits are listed in engineer_review instead.
 
+20. terminal_issues (v3.7): missing or repeated number, missing wire number, or a part that does not suit the
+    symbol or the wire (PE needs a PE terminal).
+21. cable_issues (v3.7): part, cores, conductor sizes, parent marker and both ends of every cable.
+22. panel_issues (v3.7): components and PLC modules of the schematic against the panel footprints, with their parts.
+    An unscreened cable on a frequency converter is listed in engineer_review.
+
 v3.6 also fixes checks 10 and 11 and the sheet count: they used columns that ACADE databases do not have
 (COMP.TERM01, SIG.CODE, FILETIME.FULLFILENAME) and the error was hidden, so they never ran on the database.
 Now any failed query fails the audit.
@@ -59,6 +65,7 @@ from typing import Any
 
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+import acade_build  # noqa: E402
 import acade_db  # noqa: E402
 import acade_standard  # noqa: E402
 import select_devices  # noqa: E402
@@ -739,7 +746,8 @@ $conn.Close()
         return raw
 
     try:
-        data = {name: acade_db.table(mdb_path, name) for name in ("drawings", "components", "pins", "signals", "wires", "wire_types")}
+        data = {name: acade_db.table(mdb_path, name) for name in ("drawings", "components", "pins", "signals", "wires", "wire_types",
+                                                                "terminals", "plc", "panel")}
     except acade_db.DatabaseError as exc:
         return {"mdb": str(mdb_path.resolve()), "passed": False, "error": f"FAIL-CLOSED: {exc}"}
 
@@ -784,6 +792,10 @@ $conn.Close()
     pin_issues: list[dict[str, Any]] = list(acade_db.duplicate_pins(data["pins"]))
     wire_type_issues = acade_db.wire_type_issues(std, data["wire_types"], data["wires"])
     part_errors, part_review = acade_db.part_issues(select_devices.load_catalog(), data["components"])
+    _strips, terminal_issues = acade_build.terminal_issues(data["terminals"], select_devices.load_catalog())
+    cable_issues, cable_review = acade_build.cable_issues(data["components"], data["wires"], acade_build.load_cables())
+    part_review = part_review + cable_review
+    panel_issues = acade_build.panel_issues(acade_build.panel_items(data["components"], data["plc"]), data["panel"])
     quotas = _load_catalog_max_contacts()
     parent_cat_map = {
         c["TAGNAME"]: (c["MFG"].upper(), c["CAT"].upper()) for c in data["components"] if c["PAR1_CHLD2"] == "1"
@@ -831,12 +843,18 @@ $conn.Close()
         "stale_database",
         "wire_type_issues",
         "part_issues",
+        "terminal_issues",
+        "cable_issues",
+        "panel_issues",
     )
 
     counts = {
         "stale_database": len(stale),
         "wire_type_issues": len(wire_type_issues),
         "part_issues": len(part_errors),
+        "terminal_issues": len(terminal_issues),
+        "cable_issues": len(cable_issues),
+        "panel_issues": len(panel_issues),
         "standard_mismatches": len(standard_mismatches),
         "comp_total": int(raw["comp_total"]),
         "dwgs_expected": expected_sheets or len(dwg_paths),
@@ -877,6 +895,9 @@ $conn.Close()
             "stale_database": stale[:10],
             "wire_type_issues": wire_type_issues[:10],
             "part_issues": part_errors[:10],
+            "terminal_issues": terminal_issues[:10],
+            "cable_issues": cable_issues[:10],
+            "panel_issues": panel_issues[:10],
             "standard_mismatches": standard_mismatches[:10],
             "missing_catalog": raw["missing_catalog"][:10],
             "duplicate_tags": raw["duplicate_tags"][:10],

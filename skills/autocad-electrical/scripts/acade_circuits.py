@@ -25,7 +25,7 @@ REQUIRED = ("schema_version", "circuit_type", "version", "wires", "symbols")
 SIZE_ARGS = {"panel": "panel_wire_mm2", "motor_cable": "motor_cable_mm2"}
 BUS_NAMES = tuple(f"y_{role}" for role in acade_standard.POWER_ROLES)
 _COORD = re.compile(r"([A-Za-z_]\w*)(?:([+-])(\d+(?:\.\d+)?))?")
-_ARG = re.compile(r"\{(\w+)\}")
+_ARG = re.compile(r"\{(\w+)(\??)\}")  # {name?} is empty when the caller does not give it
 
 
 class CircuitError(ValueError):
@@ -35,6 +35,8 @@ class CircuitError(ValueError):
 def _text(val: str, args: dict[str, Any]) -> str:
     def value(m: re.Match[str]) -> str:
         if args.get(m.group(1)) in (None, ""):
+            if m.group(2):
+                return ""
             raise CircuitError(f"{m.group(1)} is required")
         return str(args[m.group(1)])
 
@@ -112,10 +114,12 @@ def _field_interface(spec: dict[str, Any], names: dict[str, float], args: dict[s
             "block": "vt0001",
             "point": [x, y_terminal],
             "attributes": {"TAGSTRIP": str(args.get("terminal_strip") or "-X1"), "TERM01": f"{base}.{conductor}",
-                           "LOC": "+MAIN_PNL", "MFG": mfg(cat) if cat else "", "CAT": cat},
+                           # ACADE reuses the INST of the previous insertion if it is not written (tested).
+                           "LOC": "+MAIN_PNL", "INST": str(args["inst"]), "MFG": mfg(cat) if cat else "", "CAT": cat},
             "hide": ["LOC", "INST"],
         })
-        parent = {"TAG1": cable, "CAT": cable_cat, "DESC1": str(args.get("cable_desc") or f"MOTOR CABLE {motor}")}
+        parent = {"TAG1": cable, "CAT": cable_cat, "MFG": mfg(cable_cat) if cable_cat else "",
+                  "DESC1": str(args.get("cable_desc") or f"MOTOR CABLE {motor}")}
         symbols.append({"block": "VW01" if i == 0 else "VW02", "point": [x, y_cable],
                         "attributes": parent if i == 0 else {"TAG2": cable}})
     warnings = []
@@ -177,7 +181,7 @@ def expand(circuit: dict[str, Any], args: dict[str, Any], std: dict[str, Any], m
         "wires": wires,
         "dots": [point(d) for d in circuit.get("dots") or []],
         "arrows": [{"kind": a["kind"], "point": point(a["point"]), "sigcode": _text(a["sigcode"], vals),
-                    "wireno": _text(a["wireno"], vals)} for a in circuit.get("arrows") or []],
+                    **({"wireno": _text(a["wireno"], vals)} if "wireno" in a else {})} for a in circuit.get("arrows") or []],
         "symbols": symbols,
         "child_tags": [_text(t, vals) for t in circuit.get("child_tags") or []],
         "warnings": warnings,

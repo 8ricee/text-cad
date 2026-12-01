@@ -86,7 +86,7 @@ class CircuitTests(unittest.TestCase):
         with mock.patch.object(M, "_eval_in_acad_lisp", side_effect=AssertionError("must not reach AutoCAD")):
             res = M.tool_acade_insert_verified_circuit({**X.DOL, "origin_x": 100, "skip_layout_check": True, "dry_run": True})
         self.assertTrue(res["dry_run"])
-        self.assertEqual(res["circuit"], "DOL_3P 1.0.0")
+        self.assertEqual(res["circuit"], "DOL_3P 1.1.0")
         self.assertEqual(res["wires"], expand(X.DOL)["wires"])
 
     def test_broken_files_are_refused(self):
@@ -159,12 +159,32 @@ class NumberingTests(unittest.TestCase):
             calls.append(expr)
             return "OK" if "_AEREBUILDDB" in expr else "04.dwg|27 wires numbered"
 
-        with mock.patch.object(M, "_eval_in_acad_lisp", lisp):
+        with mock.patch.object(M, "_eval_in_acad_lisp", lisp), mock.patch.object(M, "_stale_active_project", lambda: []):
             res = M.tool_acade_run_reports_and_retag({})
         self.assertEqual(res["wire_numbers"], {"04.dwg": "27 wires numbered"})
         self.assertIn("vla-Save", calls[0])
-        self.assertIn("c:ace_update_WFRM2ALL 0", calls[-1])
-        self.assertNotIn("vla-Save", calls[-1])
+        rebuild = next(i for i, c in enumerate(calls) if "c:ace_update_WFRM2ALL 0" in c)
+        self.assertFalse(any("vla-Save" in c for c in calls[rebuild:]))
+
+    def test_rebuild_is_checked_and_repeated_in_full_once(self):
+        for stale, options in (([[]], [0]), ([["05"], []], [0, 1]), ([["05"], ["05"]], [0, 1])):
+            calls, left = [], list(stale)
+            with self.subTest(stale=stale), mock.patch.object(M, "_stale_active_project", lambda: left.pop(0)), \
+                    mock.patch.object(M, "_eval_in_acad_lisp", lambda expr, **kw: calls.append(expr) or "OK"):
+                if stale[-1]:
+                    with self.assertRaisesRegex(RuntimeError, "still out of date"):
+                        M._rebuild_project_db()
+                else:
+                    M._rebuild_project_db()
+                self.assertEqual([int("WFRM2ALL 1" in c) for c in calls], options)
+
+    def test_numbers_are_refreshed_and_signals_cannot_replace_each_other(self):
+        lisp = M._number_wires_lisp()
+        self.assertIn("changed while it was refreshed", lisp)  # pins added later get their number
+        # The arrow texts are read before the first number is set, because ACADE changes them too.
+        self.assertLess(lisp.index("(setq _src "), lisp.index("(c:wd_putwnf _w _v)"))
+        self.assertNotIn('(_agy_blocks "HA?S*,HA?D*")', lisp)  # numbers are never set from a destination
+        self.assertIn("of length 0", lisp)
 
     def test_failed_rebuild_is_an_error_and_unsaved_work_is_reported(self):
         with mock.patch.object(M, "_eval_in_acad_lisp", lambda expr, **kw: "x.dwg|"):

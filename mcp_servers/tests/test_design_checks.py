@@ -136,7 +136,7 @@ class PlcTests(unittest.TestCase):
                 writer = csv.DictWriter(f, fieldnames=FIELDS)
                 writer.writeheader()
                 writer.writerows(rows)
-            with mock.patch.object(M, "_eval_in_acad_lisp", lambda expr, **kw: calls.append(expr) or "x.dwg"):
+            with mock.patch.object(M, "_eval_in_acad_lisp", lambda expr, **kw: calls.append(expr) or "x.dwg|"):
                 try:
                     M.tool_acade_build_plc_from_csv({"csv_path": str(path), "terminal_cat": "3044199", **args})
                 except ValueError as exc:
@@ -225,7 +225,7 @@ class TitleBlockTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(M, "tool_autocad_open_or_new", lambda a: {}), \
                 mock.patch.object(M, "_rebuild_project_db", lambda: None), \
-                mock.patch.object(M, "_eval_in_acad_lisp", lambda expr, **kw: calls.append(expr) or "x.dwg"):
+                mock.patch.object(M, "_eval_in_acad_lisp", lambda expr, **kw: calls.append(expr) or "x.dwg|"):
             res = M.tool_acade_run_reports_and_retag({"sheet_paths": [str(Path(tmp) / "sub" / "01.dwg")]})
         sheet = next(c for c in calls if "_tbmap" in c)
         self.assertNotIn('(cons "DESIGNED_BY"', sheet)

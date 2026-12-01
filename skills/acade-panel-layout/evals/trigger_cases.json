@@ -1,0 +1,12 @@
+[
+  {"prompt": "Bố trí thiết bị lên tấm lắp tủ 800x1200 cho dự án ACADE này", "use_skill": true},
+  {"prompt": "Gatekeeper báo panel_issues: -K1 chưa có trên trang bố trí tủ", "use_skill": true},
+  {"prompt": "Hai footprint -Q1 và -Q6 đang chồng lên nhau, sắp xếp lại giúp tôi", "use_skill": true},
+  {"prompt": "Check that the ACADE panel layout matches the schematic and the BOM before release", "use_skill": true},
+  {"prompt": "Chuyển đèn báo và nút nhấn sang vị trí khác trên cửa tủ", "use_skill": true},
+  {"prompt": "Thêm kích thước footprint của MPCB 3RV2 vào thư viện", "use_skill": false, "expected": "acade-component-library"},
+  {"prompt": "Vẽ mạch biến tần trên trang 04", "use_skill": false, "expected": "autocad-electrical"},
+  {"prompt": "Tạo mô hình 3D vỏ tủ bằng tôn 2 mm trong Inventor", "use_skill": false, "expected": "autodesk-inventor-engineering"},
+  {"prompt": "Kiểm tra chi tiết tôn này có chấn được không", "use_skill": false, "expected": "dfm"},
+  {"prompt": "Đánh số dây cho toàn bộ dự án ACADE", "use_skill": false, "expected": "autocad-electrical"}
+]

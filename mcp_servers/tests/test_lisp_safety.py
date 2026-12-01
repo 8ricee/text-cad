@@ -57,7 +57,8 @@ def paren_depth(lisp: str) -> int:
 class GeneratedLispTests(unittest.TestCase):
     def capture(self, func, args):
         calls = []
-        with mock.patch.object(M, "_eval_in_acad_lisp", lambda expr, **kw: calls.append(expr) or ("OK" if "_AEREBUILDDB" in expr else "x.dwg")):
+        with mock.patch.object(M, "_stale_active_project", lambda: []), \
+                mock.patch.object(M, "_eval_in_acad_lisp", lambda expr, **kw: calls.append(expr) or ("OK" if "_AEREBUILDDB" in expr else "x.dwg|")):
             func(args)
         self.assertTrue(calls)
         return calls
@@ -86,7 +87,7 @@ class GeneratedLispTests(unittest.TestCase):
                 "wire_layers": [{"layer": "PWR_L1_BN_2.5", "wire_color": "BN", "wire_size": "2.5"}], "auto_save": auto_save}))
             self.check(self.capture(M.tool_acade_insert_cable_and_jumper, {
                 "cables": [{"point": [50, 100], "tag": "-W1"}],
-                "terminals": [{"point": [60, 100], "term": "1", "jumper_id": "J1"}], "auto_save": auto_save}))
+                "terminals": [{"point": [60, 100], "tagstrip": "-X1", "term": "1", "cat": "3044199"}], "auto_save": auto_save}))
 
     def test_circuit_macros_generate_balanced_lisp(self):
         for base in (X.BUS, X.DOL, X.VFD, X.PSU, X.SAFETY):
@@ -103,7 +104,7 @@ class GeneratedLispTests(unittest.TestCase):
 
     def test_components_are_only_renamed_on_request(self):
         arrows = self.capture(M.tool_acade_draw_smart_wires_and_arrows, {
-            "wires": [], "arrows": [{"kind": "source", "point": [90, 100], "sigcode": "S1"}]})
+            "wires": [], "arrows": [{"kind": "source", "point": [90, 100], "sigcode": "S1", "side": "left"}]})
         default = self.capture(M.tool_acade_run_reports_and_retag, {})
         on_request = self.capture(M.tool_acade_run_reports_and_retag, {"retag_components": True})
         self.check(arrows + default + on_request)
@@ -136,7 +137,7 @@ class FailClosedTests(unittest.TestCase):
         def fake_eval(expr, **kw):
             (Path(tempfile.gettempdir()) / "acade_mcp_err.txt").write_text(
                 "ACADE could not insert block NOPE at 1,2 [rolled back]\n", encoding="utf-8")
-            return "x.dwg"
+            return "x.dwg|"
 
         with mock.patch.object(M, "_eval_in_acad_lisp", fake_eval):
             with self.assertRaisesRegex(RuntimeError, "could not insert block NOPE.*rolled back"):
@@ -144,7 +145,7 @@ class FailClosedTests(unittest.TestCase):
 
     def test_error_path_undoes_to_its_own_mark_and_never_saves(self):
         calls = []
-        with mock.patch.object(M, "_eval_in_acad_lisp", lambda expr, **kw: calls.append(expr) or ("OK" if "_AEREBUILDDB" in expr else "x.dwg")):
+        with mock.patch.object(M, "_eval_in_acad_lisp", lambda expr, **kw: calls.append(expr) or ("OK" if "_AEREBUILDDB" in expr else "x.dwg|")):
             M._run_acade_lisp_checked("(princ)", [], auto_save=True)
         expr = calls[0]
         self.assertNotIn('"_.U")', expr)
@@ -156,7 +157,7 @@ class FailClosedTests(unittest.TestCase):
             mdb = Path(tmp) / "p.mdb"
             mdb.write_bytes(b"")
             with mock.patch.object(M, "_odbc_query_mdb", query), \
-                    mock.patch.object(M.acade_db, "table", lambda *a: self.drawings(mdb)), \
+                    mock.patch.object(M.acade_db, "table", lambda _m, what: self.drawings(mdb) if what == "drawings" else query(mdb, what)), \
                     mock.patch.object(M, "tool_autocad_draw_entities", side_effect=AssertionError("must not draw")):
                 return M.tool_acade_place_db_reports_on_drawing({"mdb_path": str(mdb), "report_type": rtype})
 
