@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "circuit_type": "VFD_3P",
+  "version": "1.0.0",
+  "description": "VFD feeder: input protection, VFD, terminals, cable and motor. Wires below the terminals have the motor cable size.",
+  "extents": {"x_lo": -15, "x_hi": 64, "y_lo": 56, "y_hi": 276},
+  "defaults": {"mpcb_tag": "-Q6", "vfd_tag": "-U1", "motor_tag": "-M2", "inst": "=PLC1", "desc1": "VFD"},
+  "coordinates": {"y_u": 128, "y_m": 75, "y_term": 108, "x_l1": "x0+11", "x_l2": "x0+26", "x_l3": "x0+41", "x_u": "x0+8", "x_v": "x0+20", "x_w": "x0+32", "x_pe": "x0+44", "x_side": "x0+58"},
+  "wires": [
+    {"p1": ["x_l1", "y_L1"], "p2": ["x_l1", "y_u+69"], "role": "L1", "size": "panel"},
+    {"p1": ["x_l2", "y_L2"], "p2": ["x_l2", "y_u+69"], "role": "L2", "size": "panel"},
+    {"p1": ["x_l3", "y_L3"], "p2": ["x_l3", "y_u+69"], "role": "L3", "size": "panel"},
+    {"p1": ["x_side", "y_PE"], "p2": ["x_side", "y_u-12"], "role": "PE", "size": "panel"},
+    {"p1": ["x_side", "y_u-12"], "p2": ["x_pe", "y_u-12"], "role": "PE", "size": "panel"},
+    {"p1": ["x_pe", "y_u-12"], "p2": ["x_pe", "y_u-5"], "role": "PE", "size": "panel"},
+    {"p1": ["x_u", "y_u-5"], "p2": ["x_u", "y_term"], "role": "L1", "size": "panel"},
+    {"p1": ["x_u", "y_term"], "p2": ["x_u", "y_m+12"], "role": "L1", "size": "motor_cable"},
+    {"p1": ["x_u", "y_m+12"], "p2": ["x_v-6.4", "y_m+3.9"], "role": "L1", "size": "motor_cable"},
+    {"p1": ["x_v", "y_u-5"], "p2": ["x_v", "y_term"], "role": "L2", "size": "panel"},
+    {"p1": ["x_v", "y_term"], "p2": ["x_v", "y_m+7.5"], "role": "L2", "size": "motor_cable"},
+    {"p1": ["x_w", "y_u-5"], "p2": ["x_w", "y_term"], "role": "L3", "size": "panel"},
+    {"p1": ["x_w", "y_term"], "p2": ["x_w", "y_m+12"], "role": "L3", "size": "motor_cable"},
+    {"p1": ["x_w", "y_m+12"], "p2": ["x_v+6.4", "y_m+3.9"], "role": "L3", "size": "motor_cable"},
+    {"p1": ["x_pe", "y_u-12"], "p2": ["x_pe", "y_term"], "role": "PE", "size": "panel"},
+    {"p1": ["x_pe", "y_term"], "p2": ["x_pe", "y_m-14"], "role": "PE", "size": "motor_cable"},
+    {"p1": ["x_pe", "y_m-14"], "p2": ["x_v", "y_m-14"], "role": "PE", "size": "motor_cable"},
+    {"p1": ["x_v", "y_m-14"], "p2": ["x_v", "y_m-7.5"], "role": "PE", "size": "motor_cable"}
+  ],
+  "dots": [
+    ["x_l1", "y_L1"],
+    ["x_l2", "y_L2"],
+    ["x_l3", "y_L3"],
+    ["x_side", "y_PE"],
+    ["x_pe", "y_u-12"]
+  ],
+  "symbols": [
+    {"block": "VCB11Q13", "point": ["x_l1", 229], "attributes": {"TAG1": "{mpcb_tag}", "CAT": "{mpcb_cat}", "LOC": "+MAIN_PNL", "INST": "{inst}", "DESC1": "INPUT PROTECTION {vfd_tag}"}, "poles": 3, "pole_spacing": 15},
+    {"block": "VU1_VFD_3P", "point": ["x0", "y_u"], "attributes": {"TAG1": "{vfd_tag}", "CAT": "{vfd_cat}", "LOC": "+MAIN_PNL", "INST": "{inst}", "DESC1": "{desc1}"}},
+    {"block": "VMO13", "point": ["x_v", "y_m"], "attributes": {"TAG1": "{motor_tag}", "CAT": "{motor_cat}", "LOC": "+FIELD", "INST": "{inst}", "DESC1": "MOTOR {motor_tag}"}}
+  ],
+  "field_interface": {"drops": [["x_u", "U"], ["x_v", "V"], ["x_w", "W"], ["x_pe", "PE"]], "y_terminal": "y_term", "y_cable": 97},
+  "warnings": [
+    "{vfd_tag}: the PE wire has the size of the phase wires. Check it against the leakage current requirements in the VFD manual."
+  ]
+}

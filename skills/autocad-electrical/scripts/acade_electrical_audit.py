@@ -29,6 +29,16 @@ Fails closed (passed=False, exit code 2) if ANY metric > 0:
 16. standard_mismatches (v3.5): .wdp settings, sheet names/numbers or WD_M (TAGFMT, WIREFMT, SHEET) differ from
     standards/acade_standard.json. Projects without acade_project.json only get legacy_standard_differences.
 
+17. stale_database (v3.6): a drawing was saved after the database was built, or is missing from either side.
+18. wire_type_issues (v3.6): a wire layer in use has no colour/size in ACADE, other values than its name, or is
+    outside the standard.
+19. part_issues (v3.6): a parent's part is not in the catalog, is VERIFIED=N, or has another MFG or symbol there.
+    Known symbol differences of the approved circuits are listed in engineer_review instead.
+
+v3.6 also fixes checks 10 and 11 and the sheet count: they used columns that ACADE databases do not have
+(COMP.TERM01, SIG.CODE, FILETIME.FULLFILENAME) and the error was hidden, so they never ran on the database.
+Now any failed query fails the audit.
+
 v3.3 fail-closed rules: accoreconsole.exe missing, --project-dir missing, zero DWGs found, or fewer
 DWGs inspected than sheets listed in the Scratch DB [FILETIME] table => passed=False (exit 2).
 """
@@ -49,7 +59,9 @@ from typing import Any
 
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+import acade_db  # noqa: E402
 import acade_standard  # noqa: E402
+import select_devices  # noqa: E402
 
 # All values come from standards/acade_standard.json; a missing or invalid standard stops the Gatekeeper.
 STANDARD = acade_standard.load()
@@ -604,6 +616,7 @@ def audit_scratch_database(mdb_path: Path, project_dir: Path | None = None) -> d
 
     mdb_str = str(mdb_path.resolve()).replace("'", "''")
     ps = f"""
+$ErrorActionPreference = 'Stop'  # a failed query must fail the audit, never look like "no problems"
 $conn = New-Object System.Data.Odbc.OdbcConnection("Driver={{Microsoft Access Driver (*.mdb, *.accdb)}};Dbq={mdb_str};ReadOnly=1;")
 $conn.Open()
 $tables = @($conn.GetSchema("Tables") | Where-Object {{ $_.TABLE_TYPE -eq "TABLE" }} | Select-Object -ExpandProperty TABLE_NAME)
@@ -690,72 +703,9 @@ if ($tables -contains "PNLCOMP") {{
     $panelDiscrepancies = Run-Query "SELECT TAGNAME, LOC, MFG, CAT FROM [COMP] WHERE PAR1_CHLD2='1' AND (LOC='+MAIN_PNL' OR LOC='+DOOR')"
 }}
 
-$fileRows = @()
-if ($tables -contains "FILETIME") {{
-    try {{ $fileRows = Run-Query "SELECT FULLFILENAME, DWGNAME FROM [FILETIME] ORDER BY DWGIX" }} catch {{}}
-}}
-
 $dupTermNums = @()
 if ($tables -contains "TERMS") {{
-    try {{
-        $dupTermNums = Run-Query "SELECT INST, LOC, TAGSTRIP, TERM, COUNT(*) AS CNT FROM [TERMS] WHERE TERM IS NOT NULL AND TERM<>'' AND (LNUMBER IS NULL OR LNUMBER='') GROUP BY INST, LOC, TAGSTRIP, TERM HAVING COUNT(*) > 1"
-    }} catch {{}}
-}}
-
-$pinViolations = @()
-$childCounts = @()
-$parentCats = @()
-if ($tables -contains "COMP") {{
-    try {{
-        $compPins = Run-Query "SELECT TAGNAME, PAR1_CHLD2, TERM01, TERM02, MFG, CAT FROM [COMP] WHERE TAGNAME IS NOT NULL AND TAGNAME<>''"
-        $seenPins = @{{}}
-        $chCntMap = @{{}}
-        foreach ($cp in $compPins) {{
-            $tg = [string]$cp.TAGNAME
-            $pc = ([string]$cp.PAR1_CHLD2).Trim()
-            if ($pc -eq "1") {{
-                $parentCats += @{{ TAGNAME = $tg; MFG = ([string]$cp.MFG).Trim().ToUpper(); CAT = ([string]$cp.CAT).Trim().ToUpper() }}
-            }} elseif ($pc -eq "2") {{
-                if (-not $chCntMap.ContainsKey($tg)) {{ $chCntMap[$tg] = 0 }}
-                $chCntMap[$tg]++
-            }}
-            $t1 = ([string]$cp.TERM01).Trim()
-            $t2 = ([string]$cp.TERM02).Trim()
-            if ($t1 -ne "" -or $t2 -ne "") {{
-                $pk = "$tg|$t1|$t2"
-                if ($seenPins.ContainsKey($pk)) {{
-                    $pinViolations += @{{ TAGNAME = $tg; TERM01 = $t1; TERM02 = $t2; REASON = "DUPLICATE_CONTACT_PINS" }}
-                }} else {{
-                    $seenPins[$pk] = $true
-                }}
-            }}
-        }}
-        foreach ($k in $chCntMap.Keys) {{
-            $childCounts += @{{ TAGNAME = $k; CHILD_COUNT = $chCntMap[$k] }}
-        }}
-    }} catch {{}}
-}}
-
-$sigMismatches = @()
-if ($tables -contains "SIG") {{
-    try {{
-        $sigRows = Run-Query "SELECT SIGCODE, CODE, WIRENO FROM [SIG] WHERE SIGCODE IS NOT NULL AND SIGCODE<>''"
-        $sigMap = @{{}}
-        foreach ($sr in $sigRows) {{
-            $sc = ([string]$sr.SIGCODE).Trim()
-            if (-not $sigMap.ContainsKey($sc)) {{ $sigMap[$sc] = @{{ S = 0; D = 0; wires = @() }} }}
-            $cd = ([string]$sr.CODE).Trim().ToUpper()
-            if ($cd -eq "S") {{ $sigMap[$sc].S++ }} elseif ($cd -eq "D") {{ $sigMap[$sc].D++ }}
-            $wn = ([string]$sr.WIRENO).Trim()
-            if ($wn -ne "" -and ($sigMap[$sc].wires -notcontains $wn)) {{ $sigMap[$sc].wires += $wn }}
-        }}
-        foreach ($k in $sigMap.Keys) {{
-            $v = $sigMap[$k]
-            if ($v.S -eq 0 -or $v.D -eq 0 -or $v.wires.Count -gt 1) {{
-                $sigMismatches += @{{ SIGCODE = $k; SRC = $v.S; DST = $v.D; WIRENOS = ($v.wires -join ',') }}
-            }}
-        }}
-    }} catch {{}}
+    $dupTermNums = Run-Query "SELECT INST, LOC, TAGSTRIP, TERM, COUNT(*) AS CNT FROM [TERMS] WHERE TERM IS NOT NULL AND TERM<>'' AND (LNUMBER IS NULL OR LNUMBER='') GROUP BY INST, LOC, TAGSTRIP, TERM HAVING COUNT(*) > 1"
 }}
 
 $conn.Close()
@@ -770,12 +720,7 @@ $conn.Close()
     family_block_misuse = $familyMisuse
     wire_errors = $wireErrs
     schematic_vs_panel_discrepancy = $panelDiscrepancies
-    pinlist_overuse_or_dup_pins = $pinViolations
-    child_counts = $childCounts
-    parent_cats = $parentCats
-    cross_sheet_sigcode_mismatch = $sigMismatches
     duplicate_terminal_numbers = $dupTermNums
-    filetime_rows = $fileRows
 }} | ConvertTo-Json -Depth 6 -Compress
 """
     enc = base64.b64encode(ps.encode("utf-16le")).decode("ascii")
@@ -793,12 +738,15 @@ $conn.Close()
     if "error" in raw:
         return raw
 
+    try:
+        data = {name: acade_db.table(mdb_path, name) for name in ("drawings", "components", "pins", "signals", "wires", "wire_types")}
+    except acade_db.DatabaseError as exc:
+        return {"mdb": str(mdb_path.resolve()), "passed": False, "error": f"FAIL-CLOSED: {exc}"}
+
     dwg_paths = _discover_dwg_paths(project_dir)
-    if not dwg_paths and raw.get("filetime_rows"):
-        for fr in raw["filetime_rows"]:
-            ff = (fr.get("FULLFILENAME") or "").strip()
-            if ff and Path(ff).exists():
-                dwg_paths.append(Path(ff))
+    if not dwg_paths:
+        dwg_paths = [Path(d["DWGNAME"]) for d in data["drawings"] if d["DWGNAME"] and Path(d["DWGNAME"]).exists()]
+    stale = acade_db.stale_drawings(data["drawings"], dwg_paths)  # before the drawings are opened for inspection
 
     if not dwg_paths:
         return {
@@ -806,7 +754,7 @@ $conn.Close()
             "passed": False,
             "error": "FAIL-CLOSED: no project DWG found to inspect (pass --project-dir pointing at the .wdp folder).",
         }
-    expected_sheets = len(raw.get("filetime_rows") or [])
+    expected_sheets = len(data["drawings"])
     if expected_sheets and len(dwg_paths) < expected_sheets:
         return {
             "mdb": str(mdb_path.resolve()),
@@ -833,15 +781,14 @@ $conn.Close()
         fam_misuse = dwg_findings["family_block_misuse_dwg"]
 
     # Check _PINLIST quota overuse (CHILD_COUNT > catalog PINLIST contact pairs) + duplicate contact pins
-    pin_issues = list(raw.get("pinlist_overuse_or_dup_pins") or [])
+    pin_issues: list[dict[str, Any]] = list(acade_db.duplicate_pins(data["pins"]))
+    wire_type_issues = acade_db.wire_type_issues(std, data["wire_types"], data["wires"])
+    part_errors, part_review = acade_db.part_issues(select_devices.load_catalog(), data["components"])
     quotas = _load_catalog_max_contacts()
     parent_cat_map = {
-        str(p.get("TAGNAME", "")): (str(p.get("MFG", "")), str(p.get("CAT", "")))
-        for p in (raw.get("parent_cats") or [])
+        c["TAGNAME"]: (c["MFG"].upper(), c["CAT"].upper()) for c in data["components"] if c["PAR1_CHLD2"] == "1"
     }
-    for cc in (raw.get("child_counts") or []):
-        tg = str(cc.get("TAGNAME", ""))
-        cnt = int(cc.get("CHILD_COUNT", 0))
+    for tg, cnt in acade_db.contact_counts(data["components"]).items():
         mfg_cat = parent_cat_map.get(tg)
         if mfg_cat and mfg_cat in quotas and cnt > quotas[mfg_cat]:
             pin_issues.append({
@@ -853,7 +800,7 @@ $conn.Close()
                 "REASON": "PINLIST_QUOTA_EXCEEDED",
             })
 
-    sig_issues = list(raw.get("cross_sheet_sigcode_mismatch") or [])
+    sig_issues = list(acade_db.signal_issues(data["signals"]))
     seen_sigs = {str(s.get("SIGCODE", "")).upper() for s in sig_issues}
     for dsig in dwg_findings.get("cross_sheet_sigcode_dwg", []):
         if str(dsig.get("SIGCODE", "")).upper() not in seen_sigs:
@@ -881,9 +828,15 @@ $conn.Close()
         "motor_pe_violations",
         "placeholder_blocks",
         "standard_mismatches",
+        "stale_database",
+        "wire_type_issues",
+        "part_issues",
     )
 
     counts = {
+        "stale_database": len(stale),
+        "wire_type_issues": len(wire_type_issues),
+        "part_issues": len(part_errors),
         "standard_mismatches": len(standard_mismatches),
         "comp_total": int(raw["comp_total"]),
         "dwgs_expected": expected_sheets or len(dwg_paths),
@@ -918,8 +871,12 @@ $conn.Close()
         "standard": f"{std['standard_id']} {std['version']}",
         "project_standard": "configured" if project_cfg else "legacy",
         "legacy_standard_differences": [] if project_cfg else differences[:20],
+        "engineer_review": part_review,  # not errors, but passed=true does not approve them
         "counts": counts,
         "samples": {
+            "stale_database": stale[:10],
+            "wire_type_issues": wire_type_issues[:10],
+            "part_issues": part_errors[:10],
             "standard_mismatches": standard_mismatches[:10],
             "missing_catalog": raw["missing_catalog"][:10],
             "duplicate_tags": raw["duplicate_tags"][:10],

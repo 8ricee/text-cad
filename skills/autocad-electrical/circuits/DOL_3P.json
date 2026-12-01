@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "circuit_type": "DOL_3P",
+  "version": "1.0.0",
+  "description": "DOL feeder: MPCB, contactor main contacts, terminals, cable and motor. Wires below the terminals have the motor cable size.",
+  "extents": {"x_lo": -43, "x_hi": 36, "y_lo": 66, "y_hi": 276},
+  "defaults": {"mpcb_tag": "-Q2", "contactor_tag": "-K1", "motor_tag": "-M1", "inst": "=PLC1", "desc1": "MOTOR 3P DOL"},
+  "coordinates": {"x1": "x0", "x2": "x0+10", "x3": "x0+20", "x_pe": "x0+30", "y_term": 125, "y_m": 85},
+  "wires": [
+    {"p1": ["x1", "y_L1"], "p2": ["x1", "y_term"], "role": "L1", "size": "panel"},
+    {"p1": ["x1", "y_term"], "p2": ["x1", "y_m+12"], "role": "L1", "size": "motor_cable"},
+    {"p1": ["x1", "y_m+12"], "p2": ["x2-6.4", "y_m+3.9"], "role": "L1", "size": "motor_cable"},
+    {"p1": ["x2", "y_L2"], "p2": ["x2", "y_term"], "role": "L2", "size": "panel"},
+    {"p1": ["x2", "y_term"], "p2": ["x2", "y_m+7.5"], "role": "L2", "size": "motor_cable"},
+    {"p1": ["x3", "y_L3"], "p2": ["x3", "y_term"], "role": "L3", "size": "panel"},
+    {"p1": ["x3", "y_term"], "p2": ["x3", "y_m+12"], "role": "L3", "size": "motor_cable"},
+    {"p1": ["x3", "y_m+12"], "p2": ["x2+6.4", "y_m+3.9"], "role": "L3", "size": "motor_cable"},
+    {"p1": ["x_pe", "y_PE"], "p2": ["x_pe", "y_term"], "role": "PE", "size": "panel"},
+    {"p1": ["x_pe", "y_term"], "p2": ["x_pe", "y_m-14"], "role": "PE", "size": "motor_cable"},
+    {"p1": ["x_pe", "y_m-14"], "p2": ["x2", "y_m-14"], "role": "PE", "size": "motor_cable"},
+    {"p1": ["x2", "y_m-14"], "p2": ["x2", "y_m-7.5"], "role": "PE", "size": "motor_cable"}
+  ],
+  "dots": [
+    ["x1", "y_L1"],
+    ["x2", "y_L2"],
+    ["x3", "y_L3"],
+    ["x_pe", "y_PE"]
+  ],
+  "symbols": [
+    {"block": "VCB11Q13", "point": ["x1", 215], "attributes": {"TAG1": "{mpcb_tag}", "CAT": "{mpcb_cat}", "LOC": "+MAIN_PNL", "INST": "{inst}", "DESC1": "MPCB {motor_tag}"}, "poles": 3, "pole_spacing": 10},
+    {"block": "VCR21", "point": ["x1", 155], "attributes": {"TAG2": "{contactor_tag}", "LOC": "+MAIN_PNL", "INST": "{inst}", "DESC1": "MAIN CONTACTS {contactor_tag}"}, "poles": 3, "pole_spacing": 10},
+    {"block": "VMO13", "point": ["x2", "y_m"], "attributes": {"TAG1": "{motor_tag}", "CAT": "{motor_cat}", "LOC": "+FIELD", "INST": "{inst}", "DESC1": "{desc1}"}}
+  ],
+  "field_interface": {"drops": [["x1", "U"], ["x2", "V"], ["x3", "W"], ["x_pe", "PE"]], "y_terminal": "y_term", "y_cable": 110},
+  "child_tags": [
+    "{contactor_tag}"
+  ]
+}

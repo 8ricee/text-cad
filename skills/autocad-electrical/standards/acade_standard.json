@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "standard_id": "ACADE-IEC-A3",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "formats": {
     "tag": "-%F%N",
     "wire_number": "%S%N"
@@ -23,6 +23,7 @@
       "SIG_PLC_DBU_0.5", "SAFE_24VDC_YE_0.75"
     ],
     "phases": ["PWR_L1_BN_2.5", "PWR_L2_BK_2.5", "PWR_L3_GY_2.5", "PWR_N_BU_2.5", "PWR_PE_GNYE_2.5"],
+    "power_sizes_mm2": [2.5, 4, 6, 10, 16],
     "link": "LINK",
     "locbox": "LOCBOX",
     "neutral_only_colors": ["BU", "LBU"]

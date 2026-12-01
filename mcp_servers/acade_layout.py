@@ -20,6 +20,7 @@ SKILL_ROOT = Path(os.environ.get("ACADE_SKILL_ROOT") or (Path(__file__).resolve(
 if str(SKILL_ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(SKILL_ROOT / "scripts"))
 
+import acade_circuits  # noqa: E402
 import acade_standard  # noqa: E402
 
 STANDARD = acade_standard.load(SKILL_ROOT / "standards" / "acade_standard.json")
@@ -29,16 +30,10 @@ TITLEBLOCK_CLEARANCE = float(STANDARD["drawing"]["titleblock_clearance"])
 SLOT_MARGIN = 6.0
 BUS_MIN_LENGTH = 200.0  # main L1/L2/L3/N/PE busbars span ~350 mm; shorter horizontals are rungs, not buses
 
-# (x_lo, x_hi) relative to origin_x and (y_lo, y_hi) absolute, measured from the macro geometry in
-# autocad_mcp_server.tool_acade_insert_verified_circuit (symbol bodies and arrows included).
+# From circuits/*.json: x_lo/x_hi relative to origin_x, y_lo/y_hi absolute (symbol bodies and arrows included).
 # DOL_3P / VFD_3P x_lo also covers the visible DESC1/LOC text left of the symbols, measured in ACADE 2027 with
 # default texts: -42.5 mm ("MAIN CONTACTS -K91") and -14.8 mm. A longer desc1 can still reach further left.
-MACRO_EXTENTS: dict[str, dict[str, float]] = {
-    "DOL_3P": {"x_lo": -43.0, "x_hi": 36.0, "y_lo": 66.0, "y_hi": 276.0},
-    "VFD_3P": {"x_lo": -15.0, "x_hi": 64.0, "y_lo": 56.0, "y_hi": 276.0},
-    "PSU_24VDC_PELV": {"x_lo": -6.0, "x_hi": 84.0, "y_lo": 76.0, "y_hi": 276.0},
-    "SAFETY_3SK1_2CH": {"x_lo": -14.0, "x_hi": 74.0, "y_lo": 80.0, "y_hi": 256.0},
-}
+MACRO_EXTENTS: dict[str, dict[str, float]] = acade_circuits.extents(SKILL_ROOT / "circuits")
 
 IGNORED_BLOCKS = {"WD_M", "TITLE_BLOCK_A3_BILINGUAL", "WD_WNH", "WD_WNV"}
 

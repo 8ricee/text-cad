@@ -136,8 +136,42 @@ class PlanTests(unittest.TestCase):
 
     def test_dry_run(self):
         res = M.tool_acade_execute_plan({"steps": self.plan(), "dry_run": True})
-        self.assertEqual(res, {"ok": True, "phase": "validate", "steps": 5})
+        self.assertTrue(res["ok"])
         self.assertEqual(self.tool_calls, [])
+        self.assertEqual(self.lisp_calls, [])
+        dol = res["preview"][1]
+        self.assertEqual({w["layer"] for w in dol["wires"]}, {"PWR_L1_BN_2.5", "PWR_L2_BK_2.5", "PWR_L3_GY_2.5", "PWR_PE_GNYE_2.5"})
+        self.assertIn("3RV2021-1JA10", {s["attributes"].get("CAT") for s in dol["symbols"]})  # the part chosen automatically
+        self.assertIn("chosen when drawn", dol["position"])
+        fixed = M.tool_acade_execute_plan({"dry_run": True, "steps": [
+            {"tool": "acade_insert_verified_circuit", "args": {**X.DOL, "origin_x": 120}}]})
+        self.assertNotIn("position", fixed["preview"][0])
+
+    def test_drawing_limits_parts_and_default_tags_are_checked(self):
+        def errors(*steps):
+            return " ".join(M.tool_acade_execute_plan({"dry_run": True, "steps": [
+                {"tool": t, "args": a} for t, a in steps]}).get("errors") or [])
+
+        wires = "acade_draw_smart_wires_and_arrows"
+        symbol = "acade_insert_schematic_symbol"
+        circuit = "acade_insert_verified_circuit"
+        self.assertIn("outside the frame", errors((wires, {"wires": [{"p1": [50, 100], "p2": [500, 100], "layer": "PWR_L1_BN_4"}]})))
+        self.assertIn("title block", errors((wires, {"arrows": [{"point": [300, 20], "sigcode": "S1"}]})))
+        self.assertIn("_COLOUR_SIZE", errors((wires, {"wires": [{"p1": [50, 100], "p2": [60, 100], "layer": "PWR_X"}]})))
+        self.assertIn("Safe Zone", errors((circuit, {**X.DOL, "origin_x": 390})))
+        part = {"block_name": "VCR1", "point": [100, 150], "attributes": {"TAG1": "-K1", "MFG": "SIEMENS", "CAT": "3RT2026-1BB40"}}
+        self.assertEqual(errors((symbol, part)), "")
+        self.assertIn("catalog symbol", errors((symbol, {**part, "block_name": "VLT1A"})))
+        self.assertIn("not in catalog", errors((symbol, {**part, "attributes": {**part["attributes"], "CAT": "NOPE"}})))
+        self.assertIn("-M1 already used", errors((circuit, X.DOL), (circuit, {**X.DOL, "mpcb_tag": "-Q3"})))
+        self.assertIn("set dry_run on the plan", errors((circuit, {**X.DOL, "dry_run": True})))
+
+    def test_reports_step_saves_by_itself(self):
+        res = M.tool_acade_execute_plan({"steps": [{"tool": "acade_run_reports_and_retag", "args": {}}]})
+        self.assertTrue(res["ok"], res)
+        self.assertNotIn("auto_save", self.tool_calls[0][1])
+        self.in_project = False
+        self.assertFalse(M.tool_acade_execute_plan({"steps": [{"tool": "acade_run_reports_and_retag", "args": {}}]})["ok"])
 
 
 if __name__ == "__main__":

@@ -62,15 +62,18 @@ class PowerCircuitTests(unittest.TestCase):
                 with self.subTest(circuit=name, missing=key):
                     self.assertIn(f"{key} is required", errors(getattr(X, name), **{key: None}))
 
-    def test_sizes_the_macro_cannot_draw_are_refused(self):
-        self.assertIn("can only draw 2.5", errors(X.DOL, panel_wire_mm2=4))
-        self.assertIn("can only draw 2.5", errors(X.DOL, motor_cable_mm2=1.5))
+    def test_sizes_outside_the_standard_are_refused(self):
+        self.assertEqual(errors(X.DOL, panel_wire_mm2=4, motor_cable_mm2=6), "")
+        self.assertIn("not a power wire size", errors(X.DOL, panel_wire_mm2=3))
+        self.assertIn("not a power wire size", errors(X.DOL, motor_cable_mm2=1.5))
+        self.assertIn("not a power wire size", errors(X.BUS, panel_wire_mm2=25))
         for bad in (True, "abc", float("nan"), float("inf"), -2.5, 0):
             with self.subTest(value=bad):
                 self.assertIn("panel_wire_mm2 is required", errors(X.DOL, panel_wire_mm2=bad))
 
     def test_undersized_conductors_are_refused(self):
         self.assertIn("bus conductor", errors(X.BUS, upstream_protection_a=63))
+        self.assertEqual(errors(X.BUS, upstream_protection_a=32, panel_wire_mm2=16), "")  # checked with the given size
         self.assertIn("motor cable", errors(X.DOL, motor_cable_length_m=500))
         # A favourable correction factor must not make the rough check more permissive.
         self.assertIn("bus conductor", errors(X.BUS, upstream_protection_a=20, k_corr=1.0))
@@ -221,6 +224,7 @@ class TitleBlockTests(unittest.TestCase):
         calls = []
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(M, "tool_autocad_open_or_new", lambda a: {}), \
+                mock.patch.object(M, "_rebuild_project_db", lambda: None), \
                 mock.patch.object(M, "_eval_in_acad_lisp", lambda expr, **kw: calls.append(expr) or "x.dwg"):
             res = M.tool_acade_run_reports_and_retag({"sheet_paths": [str(Path(tmp) / "sub" / "01.dwg")]})
         sheet = next(c for c in calls if "_tbmap" in c)

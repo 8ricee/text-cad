@@ -15,13 +15,14 @@ import re
 from pathlib import Path
 from typing import Any
 
+import acade_circuits
+import acade_db
+import acade_standard
 import select_devices as sel
 
-# The circuit macros only draw *_2.5 power layers; any other size would be labelled wrongly in the wire list.
-MACRO_WIRE_MM2 = 2.5
 SCREEN_K_MAX = 0.8
 POWER_MACROS = ("BUS_3PH_N_PE", "DOL_3P", "VFD_3P", "PSU_24VDC_PELV")
-PSU_MCB_CAT = "5SL6210-7"  # the PSU macro draws this 2-pole MCB
+PSU_MCB_CAT = acade_circuits.load("PSU_24VDC_PELV")["fixed_parts"]["psu_mcb"]  # the 2-pole MCB this circuit draws
 FAILSAFE_MODULES = ("6ES7526", "6ES7136-6")  # SIMATIC S7-1500 / ET 200SP fail-safe I/O
 
 
@@ -74,24 +75,31 @@ def protection_rating(row: dict[str, str]) -> float | None:
     return _num(rng.split("-", 1)[1]) if "-" in rng else sel._amps(row.get("RATING2", ""))
 
 
-def _check_size(errors: list[str], args: dict[str, Any], name: str) -> None:
+def _check_size(errors: list[str], args: dict[str, Any], name: str) -> float | None:
+    """The size from the caller's calculation, if the standard has wire layers for it."""
     size = _num(args.get(name))
+    allowed = acade_standard.load()["layers"]["power_sizes_mm2"]
     if size is None:
         errors.append(f"{name} is required (calculated conductor size in mm2)")
-    elif not math.isclose(size, MACRO_WIRE_MM2):
-        errors.append(f"{name}={size:g} mm2, but this macro can only draw {MACRO_WIRE_MM2:g} mm2 wire types")
+    elif size not in allowed:
+        errors.append(f"{name}={size:g} mm2 is not a power wire size of the standard ({', '.join(f'{s:g}' for s in allowed)})")
+    else:
+        return size
+    return None
 
 
-def _screen(errors: list[str], table: list[dict[str, float]], what: str, amps: float, args: dict[str, Any],
+def _screen(errors: list[str], table: list[dict[str, float]], what: str, amps: float, size: float | None, args: dict[str, Any],
             i_b: float | None = None, length_m: float | None = None, cos_phi: float = 0.85) -> None:
+    if size is None:  # already reported
+        return
     k = min(_num(args.get("k_corr")) or SCREEN_K_MAX, SCREEN_K_MAX)
     try:
         need = sel.pick_cable(table, amps, "PVC", k, i_b or amps, length_m, 400.0, cos_phi)["mm2"]
     except ValueError as exc:
         errors.append(f"{what}: {exc}")
         return
-    if need > MACRO_WIRE_MM2:
-        errors.append(f"{what}: {amps:g} A protection needs at least {need:g} mm2 (PVC, k={k:g}); this macro draws {MACRO_WIRE_MM2:g} mm2")
+    if need > size:
+        errors.append(f"{what}: {amps:g} A protection needs at least {need:g} mm2 (PVC, k={k:g}), but {size:g} mm2 was given")
 
 
 def power_circuit_errors(ctype: str, args: dict[str, Any], catalog: list[dict[str, str]] | None = None,
@@ -102,7 +110,7 @@ def power_circuit_errors(ctype: str, args: dict[str, Any], catalog: list[dict[st
     catalog = catalog if catalog is not None else sel.load_catalog()
     table = table if table is not None else sel.load_cable_table()
     errors: list[str] = []
-    _check_size(errors, args, "panel_wire_mm2")
+    panel = _check_size(errors, args, "panel_wire_mm2")
     if not str(args.get("panel_wire_source") or "").strip():
         errors.append("panel_wire_source is required (the calculation that confirms panel_wire_mm2)")
 
@@ -111,7 +119,7 @@ def power_circuit_errors(ctype: str, args: dict[str, Any], catalog: list[dict[st
         if amps is None:
             errors.append("upstream_protection_a is required (rating of the device protecting this bus)")
         else:
-            _screen(errors, table, "bus conductor", amps, args)
+            _screen(errors, table, "bus conductor", amps, panel, args)
         errors += terminal_errors(catalog, args.get("terminal_cat"))
         return errors
 
@@ -122,7 +130,7 @@ def power_circuit_errors(ctype: str, args: dict[str, Any], catalog: list[dict[st
         if rating is None:
             errors.append(f"PSU breaker '{PSU_MCB_CAT}' or its rating is missing from the catalog")
         else:
-            _screen(errors, table, "PSU supply", rating, args)
+            _screen(errors, table, "PSU supply", rating, panel, args)
         return errors
 
     # DOL_3P / VFD_3P
@@ -176,18 +184,75 @@ def power_circuit_errors(ctype: str, args: dict[str, Any], catalog: list[dict[st
                 errors.append(f"mpcb_cat '{prot['CAT']}' rating {rating:g} A exceeds the VFD limit {i_max:g} A")
 
     if rating is not None:
-        _screen(errors, table, "panel wiring", rating, args)
-    _check_size(errors, args, "motor_cable_mm2")
+        _screen(errors, table, "panel wiring", rating, panel, args)
+    cable = _check_size(errors, args, "motor_cable_mm2")
     length = _num(args.get("motor_cable_length_m"))
     if length is None:
         errors.append("motor_cable_length_m is required (voltage-drop check)")
     elif rating is not None and i_n is not None:
-        _screen(errors, table, "motor cable", rating, args, i_b=i_n, length_m=length,
+        _screen(errors, table, "motor cable", rating, cable, args, i_b=i_n, length_m=length,
                 cos_phi=_num(motor.get("RATING4")) or 0.85)
     errors += terminal_errors(catalog, args.get("terminal_cat"))
     if args.get("pe_terminal_cat"):  # optional: without it the circuit is drawn with a warning and no PE part number
         errors += terminal_errors(catalog, args["pe_terminal_cat"], "pe_terminal_cat")
     return errors
+
+
+EDITABLE = {"TAG1", "TAG2", "INST", "LOC", "MFG", "CAT", "ASSYCODE", "DESC1", "DESC2", "DESC3", *(f"RATING{i}" for i in range(1, 13))}
+
+
+def component_change_issues(std: dict[str, Any], catalog: list[dict[str, str]], comp: dict[str, Any], changes: dict[str, str],
+                            related: int, parents: set[str]) -> tuple[list[str], list[str]]:
+    """(reasons not to change this component, warnings).
+
+    related: other symbols with the same tag. parents: tags of every parent in the project, without the leading "-".
+    """
+    attrs, child = comp["attributes"], comp["kind"] == "2"
+    errors: list[str] = []
+    warnings: list[str] = []
+    if comp["kind"] not in ("1", "2"):
+        errors.append("this is not a parent or child component")
+    if not changes:
+        errors.append("no attributes were given")
+    for key, value in changes.items():
+        if key not in EDITABLE:
+            errors.append(f"{key} cannot be changed here (allowed: {', '.join(sorted(EDITABLE))})")
+        elif key not in attrs:
+            errors.append(f"the symbol has no attribute {key}")
+        if any(ch in value for ch in "\\\r\n"):
+            errors.append(f"{key} contains a backslash or a line break")
+    changed = {k for k, v in changes.items() if attrs.get(k) != v}
+    if related and changed & {"TAG1", "TAG2", "INST", "LOC"}:
+        errors.append(f"{related} other symbol(s) have this tag. Change TAG, INST or LOC in ACADE (Edit Component), which updates all of them")
+    elif related and changed & {"DESC1", "DESC2", "DESC3"}:
+        warnings.append(f"{related} other symbol(s) have this tag and keep their description.")
+    for key in changed & {"TAG1", "TAG2"}:
+        tag = changes[key].strip().upper()
+        if not re.fullmatch(r"-[A-Z]+[A-Z0-9_]*\d[A-Z0-9_]*", tag) or acade_standard.tag_error(std, tag):
+            errors.append(f"tag {changes[key]!r} does not follow the standard ({std['formats']['tag']})")
+        elif key == "TAG1" and tag.lstrip("-") in parents:
+            errors.append(f"tag {tag} is already used by another parent")
+        elif key == "TAG2" and tag.lstrip("-") not in parents:
+            errors.append(f"tag {tag} has no parent in the project")
+    if "LOC" in changed and changes["LOC"] not in std["locations"]:
+        errors.append(f"LOC {changes['LOC']!r} is not one of {', '.join(std['locations'])}")
+    if changed & {"MFG", "CAT"}:
+        new = {**attrs, **changes}
+        if child:
+            errors.append("a child has no part number (its parent has it)")
+        elif not new.get("CAT") or not new.get("MFG"):
+            errors.append("MFG and CAT must both be filled in")
+        else:
+            row = find_part(catalog, new["CAT"])
+            tag = str(new.get("TAG1") or comp["tag"])
+            part_errors, review = acade_db.part_issues(catalog, [
+                {"PAR1_CHLD2": "1", "TAGNAME": tag, "MFG": new["MFG"], "CAT": new["CAT"], "BLOCK": comp["block"]}])
+            errors += part_errors
+            warnings += [f"An engineer must confirm: {msg}" for msg in review]
+            if row and not tag.rsplit("-", 1)[-1].upper().startswith(row.get("FAMILY") or "?"):
+                errors.append(f"{new['CAT']} is family {row.get('FAMILY')!r}, which does not match {tag}")
+            warnings.append("The part changed: check its ratings, protection and wire size again.")
+    return errors, warnings
 
 
 def load_plc_rows(path: Path) -> list[dict[str, str]]:

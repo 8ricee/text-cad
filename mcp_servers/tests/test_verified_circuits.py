@@ -25,11 +25,9 @@ class Capture:
     def __init__(self, dump: str):
         self.dump = dump
         self.sym_lisp = ""
-        self.wires = []
 
     def install(self):
         M._read_sheet_state = lambda: L.parse_sheet_dump(self.dump)
-        M.tool_acade_draw_smart_wires_and_arrows = lambda a: self.wires.extend(a["wires"]) or {"ok": True}
         M._run_acade_lisp_checked = lambda body, fns, **kw: setattr(self, "sym_lisp", body) or {"ok": True}
 
 

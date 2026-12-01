@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "circuit_type": "PSU_24VDC_PELV",
+  "version": "1.0.0",
+  "description": "24 VDC supply with a 2-pole MCB. 0 V is bonded to PE (PELV) and both outputs end in source arrows.",
+  "extents": {"x_lo": -6, "x_hi": 84, "y_lo": 76, "y_hi": 276},
+  "defaults": {"mcb_tag": "-Q3", "psu_tag": "-G1", "inst": "=MAIN", "phase": "L1", "sig_24v": "BUS_24VDC_PELV", "sig_0v": "BUS_0VDC_PELV", "wno_24v": "+24VDC", "wno_0v": "0VDC", "desc1": "POWER SUPPLY 24VDC PELV"},
+  "choices": {"phase": ["L1", "L2", "L3"]},
+  "fixed_parts": {"psu_mcb": "5SL6210-7"},
+  "coordinates": {"y_g": 125, "x_l": "x0+8", "x_n": "x0+21", "x_pe": "x0+34", "x_24v": "x0+12", "x_0v": "x0+30", "x_bond": "x0+46"},
+  "numbers": {"out_24_y": 96, "out_0v_y": 82, "arrow_x": {"min": [395, "x0+75"]}},
+  "wires": [
+    {"p1": ["x_l", "y_{phase}"], "p2": ["x_l", "y_g+51"], "role": "{phase}", "size": "panel"},
+    {"p1": ["x_n", "y_N"], "p2": ["x_n", "y_g+51"], "role": "N", "size": "panel"},
+    {"p1": ["x_pe", "y_PE"], "p2": ["x_pe", "y_g+51"], "role": "PE", "size": "panel"},
+    {"p1": ["x_24v", "y_g-5"], "p2": ["x_24v", "out_24_y"], "layer": "CTRL_24VDC_DBU_0.75"},
+    {"p1": ["x_24v", "out_24_y"], "p2": ["arrow_x", "out_24_y"], "layer": "CTRL_24VDC_DBU_0.75"},
+    {"p1": ["x_0v", "y_g-5"], "p2": ["x_0v", "out_0v_y"], "layer": "CTRL_0VDC_BUWH_0.75"},
+    {"p1": ["x_0v", "out_0v_y"], "p2": ["arrow_x", "out_0v_y"], "layer": "CTRL_0VDC_BUWH_0.75"},
+    {"p1": ["x_bond", "y_PE"], "p2": ["x_bond", "out_0v_y"], "role": "PE", "size": "panel"},
+    {"p1": ["x_0v", "out_0v_y"], "p2": ["x_bond", "out_0v_y"], "role": "PE", "size": "panel"}
+  ],
+  "dots": [
+    ["x_l", "y_{phase}"],
+    ["x_n", "y_N"],
+    ["x_pe", "y_PE"],
+    ["x_bond", "y_PE"],
+    ["x_0v", "out_0v_y"]
+  ],
+  "arrows": [
+    {"kind": "source", "point": ["arrow_x", "out_24_y"], "sigcode": "{sig_24v}", "wireno": "{wno_24v}"},
+    {"kind": "source", "point": ["arrow_x", "out_0v_y"], "sigcode": "{sig_0v}", "wireno": "{wno_0v}"}
+  ],
+  "symbols": [
+    {"block": "VCB11Q13", "point": ["x_l", 222], "attributes": {"TAG1": "{mcb_tag}", "CAT": "{psu_mcb}", "LOC": "+MAIN_PNL", "INST": "{inst}", "DESC1": "MCB 2P 10A {psu_tag}"}, "poles": 2, "pole_spacing": 13},
+    {"block": "VG1_PSU_24V", "point": ["x0", "y_g"], "attributes": {"TAG1": "{psu_tag}", "CAT": "{psu_cat}", "LOC": "+MAIN_PNL", "INST": "{inst}", "DESC1": "{desc1}"}}
+  ],
+  "warnings": [
+    "{psu_tag}: the 24 VDC outputs are drawn as 0.75 mm2. Check the size and the output protection against the output current."
+  ]
+}

@@ -188,7 +188,7 @@ class MismatchTests(TempCase):
         cases = {
             "SAFE_ZONE = (22.0, 410.0, 10.0, 278.0)\n": "repeats the standard",
             "x = '(8 . \"PWR_*,CTRL_*,SIG_*,SAFE_*\")'\n": "filter is hard-coded",
-            "layer = 'PWR_L1_BN_4'\n": "PWR_L1_BN_4 is not in the standard",
+            "layer = 'PWR_L1_BN_3'\n": "PWR_L1_BN_3 is not in the standard",
         }
         ok = self.file("ok.py", "x = 1\n")
         for source, expected in cases.items():

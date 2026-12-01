@@ -14,7 +14,6 @@ Communicates exclusively over Named Pipe (\\\\.\\pipe\\agy-autocad-direct) with 
 
 from __future__ import annotations
 
-import ctypes
 import json
 import os
 import re
@@ -27,8 +26,10 @@ from typing import Any
 
 from pipe_client import launch_on_desktop, pipe_available, pipe_call
 import acade_layout
+import acade_circuits
+import acade_db
 
-SERVER_INFO = {"name": "autocad-direct", "version": "3.0.0"}
+SERVER_INFO = {"name": "autocad-direct", "version": "3.1.0"}
 PROTOCOL_VERSION = "2024-11-05"
 PIPE_NAME = "agy-autocad-direct"
 
@@ -37,6 +38,7 @@ SKILL_ROOT = acade_layout.SKILL_ROOT
 acade_standard = acade_layout.acade_standard
 STANDARD = acade_layout.STANDARD
 WIRE_LAYER_FILTER = ",".join(STANDARD["layers"]["wire_patterns"])
+_odbc_query_mdb = acade_db.query
 TEMPLATE_DWT = SKILL_ROOT / "templates" / "TEMPLATE_IEC_A3.dwt"
 TEMPLATE_PANEL_DWT = SKILL_ROOT / "templates" / "TEMPLATE_PANEL_LAYOUT_A3.dwt"
 TEMPLATE_WDP = SKILL_ROOT / "templates" / "TEMPLATE_PROJECT.wdp"
@@ -214,7 +216,20 @@ LISP_HELPERS = (
     '(if (member (strcase (cdr (assoc 2 (entget a)))) tags) '
     '(vla-put-Invisible (vlax-ename->vla-object a) :vlax-true)) '
     '(setq a (entnext a))) (entupd e)) '
+    # Wire type of a layer as ACADE stores it: (colour size), or nil. Verified on ACADE 2027; layer XDATA is not used.
+    '(defun _agy_wtget (l / d r) (if (and (setq d (tblobjname "LAYER" l)) (setq d (cdr (assoc 360 (entget d)))) '
+    '(setq r (dictsearch d "ACADE_WIRETYPE"))) (list (cdr (assoc 1 r)) (cdr (assoc 2 r))))) '
+    # Create or complete a wire type. ace_new_wiretype ignores an existing layer and ace_mod_wiretype needs one.
+    '(defun _agy_wt (l c s / v) (setq v (_agy_wtget l)) '
+    '(cond ((equal v (list c s)) T) '
+    '((not (tblobjname "LAYER" l)) (c:ace_new_wiretype l (list "COLOR" c "SIZE" s) nil)) '
+    '((or (null v) (and (member (car v) (list nil "")) (member (cadr v) (list nil "")))) '
+    '(c:ace_mod_wiretype l (list "COLOR" c "SIZE" s) nil)) '
+    '(T (_agy_fail (strcat "wire type " l " already has other data: " (vl-prin1-to-string v) '
+    '" (check it with acade_manage_wire_types)")))) '
+    '(if (equal (_agy_wtget l) (list c s)) T (_agy_fail (strcat "ACADE did not store colour and size of wire type " l)))) '
 )
+WIRE_FUNCTIONS = ["c:wd_insym2", "c:wd_modattrval", "c:wd_wire_quik", "c:ace_new_wiretype", "c:ace_mod_wiretype"]
 
 
 def _lisp_undo_to(marks_expr: str) -> str:
@@ -241,7 +256,7 @@ def _run_acade_lisp_checked(lisp_body: str, req_fns: list[str], auto_save: bool 
     post_ps = ' (if _had_iso (progn (setvar "TILEMODE" 0) (setvar "CTAB" "ISO_A3"))) '
     save_s = _lisp_autosave_snippet().strip() if auto_save else ""
     undo_wrapped = (
-        '(setq _agy_msg nil _agy_m0 (getvar "UNDOMARKS")) (vl-cmdf "_.UNDO" "_Mark") '
+        '(setq _agy_msg nil _agy_out nil _agy_m0 (getvar "UNDOMARKS")) (vl-cmdf "_.UNDO" "_Mark") '
         '(if (<= (getvar "UNDOMARKS") _agy_m0) (exit)) '
         f'(setq _agy_inner (vl-catch-all-apply (function (lambda () {pre_ms} {lisp_body} {post_ps})))) '
         '(if (vl-catch-all-error-p _agy_inner) '
@@ -253,108 +268,27 @@ def _run_acade_lisp_checked(lisp_body: str, req_fns: list[str], auto_save: bool 
         '(close _f)) '
         f'(progn {save_s}))'
     )
-    full_expr = f'(progn {LISP_HELPERS} {_lisp_acade_load()} {guard} (if (not _missing) (progn {undo_wrapped})) (getvar "DWGNAME"))'
-    dwg_name = _eval_in_acad_lisp(full_expr, timeout_sec=timeout_sec)
+    full_expr = f'(progn {LISP_HELPERS} {_lisp_acade_load()} {guard} (if (not _missing) (progn {undo_wrapped})) (strcat (getvar "DWGNAME") "|" (if _agy_out _agy_out "")))'
+    # A tool can report text back by setting _agy_out. File names cannot contain "|".
+    dwg_name, _, out = _eval_in_acad_lisp(full_expr, timeout_sec=timeout_sec).partition("|")
 
     if err_path.exists():
         msg = err_path.read_text(encoding="utf-8", errors="replace").strip()
         err_path.unlink(missing_ok=True)
         raise RuntimeError(f"ACADE Fail-Loud: {msg}")
-    return {"sent": True, "auto_save": auto_save, "document": dwg_name, "atomic": True}
+    return {"sent": True, "auto_save": auto_save, "document": dwg_name, "atomic": True, **({"output": out} if out else {})}
 
 
 def _lisp_str(val: str) -> str:
     return '"' + str(val).replace("\\", "/").replace('"', '\\"') + '"'
 
 
-def _set_layer_lisp(layer_expr: str) -> str:
-    """AutoLISP that creates the layer if missing (wire layers may not exist in older .dwt files), then makes it current."""
-    return (
-        f'(if (not (tblobjname "LAYER" {layer_expr})) '
-        f'(entmake (list \'(0 . "LAYER") \'(100 . "AcDbSymbolTableRecord") \'(100 . "AcDbLayerTableRecord") '
-        f'(cons 2 {layer_expr}) \'(70 . 0) \'(62 . 7) \'(6 . "CONTINUOUS")))) '
-        f'(setvar "CLAYER" {layer_expr}) '
-    )
-
-
-def _odbc_query_mdb(mdb_path: Path, sql: str) -> list[list[str]]:
-    """Query an Access .mdb file directly in-process via Win32 odbc32.dll (zero PowerShell / third-party deps)."""
-    odbc = ctypes.WinDLL("odbc32")
-    SQL_HANDLE_ENV, SQL_HANDLE_DBC, SQL_HANDLE_STMT = 1, 2, 3
-    SQL_ATTR_ODBC_VERSION, SQL_OV_ODBC3 = 200, 3
-    SQL_C_WCHAR, SQL_NULL_DATA, SQL_NO_DATA = -8, -1, 100
-
-    odbc.SQLAllocHandle.argtypes = [ctypes.c_short, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
-    odbc.SQLAllocHandle.restype = ctypes.c_short
-    odbc.SQLSetEnvAttr.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
-    odbc.SQLSetEnvAttr.restype = ctypes.c_short
-    odbc.SQLDriverConnectW.argtypes = [
-        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_short,
-        ctypes.c_wchar_p, ctypes.c_short, ctypes.POINTER(ctypes.c_short), ctypes.c_ushort,
-    ]
-    odbc.SQLDriverConnectW.restype = ctypes.c_short
-    odbc.SQLExecDirectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
-    odbc.SQLExecDirectW.restype = ctypes.c_short
-    odbc.SQLNumResultCols.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_short)]
-    odbc.SQLNumResultCols.restype = ctypes.c_short
-    odbc.SQLFetch.argtypes = [ctypes.c_void_p]
-    odbc.SQLFetch.restype = ctypes.c_short
-    odbc.SQLGetData.argtypes = [
-        ctypes.c_void_p, ctypes.c_ushort, ctypes.c_short,
-        ctypes.c_void_p, ctypes.c_int64, ctypes.POINTER(ctypes.c_int64),
-    ]
-    odbc.SQLGetData.restype = ctypes.c_short
-    odbc.SQLDisconnect.argtypes = [ctypes.c_void_p]
-    odbc.SQLFreeHandle.argtypes = [ctypes.c_short, ctypes.c_void_p]
-
-    def _ok(rc: int) -> bool:
-        return rc in (0, 1)
-
-    henv = ctypes.c_void_p()
-    hdbc = ctypes.c_void_p()
-    hstmt = ctypes.c_void_p()
-    if not _ok(odbc.SQLAllocHandle(SQL_HANDLE_ENV, None, ctypes.byref(henv))):
-        raise RuntimeError("ODBC SQLAllocHandle(ENV) failed.")
-    try:
-        odbc.SQLSetEnvAttr(henv, SQL_ATTR_ODBC_VERSION, ctypes.c_void_p(SQL_OV_ODBC3), 0)
-        if not _ok(odbc.SQLAllocHandle(SQL_HANDLE_DBC, henv, ctypes.byref(hdbc))):
-            raise RuntimeError("ODBC SQLAllocHandle(DBC) failed.")
-        conn_str = f"Driver={{Microsoft Access Driver (*.mdb, *.accdb)}};Dbq={mdb_path};ReadOnly=1;"
-        out_len = ctypes.c_short(0)
-        if not _ok(odbc.SQLDriverConnectW(hdbc, None, conn_str, -3, None, 0, ctypes.byref(out_len), 0)):
-            raise RuntimeError(f"ODBC failed to connect to {mdb_path}")
-        try:
-            if not _ok(odbc.SQLAllocHandle(SQL_HANDLE_STMT, hdbc, ctypes.byref(hstmt))):
-                raise RuntimeError("ODBC SQLAllocHandle(STMT) failed.")
-            try:
-                if not _ok(odbc.SQLExecDirectW(hstmt, sql, -3)):
-                    raise RuntimeError(f"ODBC query failed: {sql}")
-                ncols = ctypes.c_short(0)
-                odbc.SQLNumResultCols(hstmt, ctypes.byref(ncols))
-                rows: list[list[str]] = []
-                buf = ctypes.create_unicode_buffer(4096)
-                ind = ctypes.c_int64(0)
-                while True:
-                    rc = odbc.SQLFetch(hstmt)
-                    if rc == SQL_NO_DATA or not _ok(rc):
-                        break
-                    row: list[str] = []
-                    for c in range(1, ncols.value + 1):
-                        ind.value = 0
-                        grc = odbc.SQLGetData(hstmt, c, SQL_C_WCHAR, buf, ctypes.sizeof(buf), ctypes.byref(ind))
-                        if not _ok(grc) or ind.value == SQL_NULL_DATA:
-                            row.append("")
-                        else:
-                            row.append(buf.value)
-                    rows.append(row)
-                return rows
-            finally:
-                odbc.SQLFreeHandle(SQL_HANDLE_STMT, hstmt)
-        finally:
-            odbc.SQLDisconnect(hdbc)
-            odbc.SQLFreeHandle(SQL_HANDLE_DBC, hdbc)
-    finally:
-        odbc.SQLFreeHandle(SQL_HANDLE_ENV, henv)
+def _set_layer_lisp(layer: str) -> str:
+    """AutoLISP that makes sure the wire type exists with its colour and size, then makes its layer current."""
+    data = acade_standard.wire_type(layer)
+    if data is None:
+        raise ValueError(f"Wire layer '{layer}' must end with _COLOUR_SIZE (for example PWR_L1_BN_2.5).")
+    return f'(_agy_wt {_lisp_str(layer)} {_lisp_str(data[0])} {_lisp_str(data[1])}) (setvar "CLAYER" {_lisp_str(layer)}) '
 
 
 def tool_autocad_status(_args: dict[str, Any]) -> dict[str, Any]:
@@ -387,11 +321,25 @@ def _lisp_autosave_snippet() -> str:
     )
 
 
+# Commands allowed in the electrical profile, without "_" and ".". Arbitrary commands or AutoLISP would go around
+# the project check, the standard and the rollback of the acade_* tools.
+ELECTRICAL_COMMANDS = {"ZOOM E", "REGEN", "REGENALL", "QSAVE", "AEREBUILDDB"}
+
+
+def _profile() -> str:
+    return os.environ.get("ACADE_MCP_PROFILE", "full").strip().lower()
+
+
 def tool_autocad_run_command(args: dict[str, Any]) -> dict[str, Any]:
     command = args.get("command", "").strip()
     auto_save = bool(args.get("auto_save", True))
     if not command:
         raise ValueError("'command' is required")
+    if _profile() == "electrical":
+        if re.sub(r"[_.]", "", command).upper() not in ELECTRICAL_COMMANDS:
+            raise ValueError(f"The electrical profile only allows these commands: {', '.join(sorted(ELECTRICAL_COMMANDS))}. "
+                             "Use the acade_* tools for anything that changes a drawing.")
+        auto_save = False  # a save after AEREBUILDDB would make the new database out of date
     _ensure_acad_pipe()
     save_s = _lisp_autosave_snippet().strip() if auto_save else ""
     if command.startswith("("):
@@ -853,9 +801,43 @@ def tool_acade_insert_schematic_symbol(args: dict[str, Any]) -> dict[str, Any]:
     pole_spacing = float(args.get("pole_spacing", 10.0))
     attrs = dict(args.get("attributes") or {})
     auto_save = bool(args.get("auto_save", True))
+    errors = _symbol_errors(args)
+    if errors:
+        raise ValueError(f"{block_name} not inserted: " + "; ".join(errors))
 
     lisp_body = _build_symbol_lisp(block_name, pt, attrs, scale=scale, poles=poles, pole_spacing=pole_spacing)
     return _run_acade_lisp_checked(lisp_body, ["c:wd_insym2", "c:wd_modattrval"], auto_save=auto_save)
+
+
+def _symbol_errors(args: dict[str, Any]) -> list[str]:
+    """Reasons not to insert this symbol: position, parent/child rules, or a part that does not match the symbol."""
+    block, attrs = str(args["block_name"]).strip(), dict(args.get("attributes") or {})
+    errors: list[str] = []
+    try:
+        _build_symbol_lisp(block, args["point"], attrs, poles=int(args.get("poles", 1)),
+                           pole_spacing=float(args.get("pole_spacing", 10.0)))
+    except ValueError as exc:
+        errors.append(str(exc))
+    if attrs.get("TAG1") and attrs.get("CAT"):
+        errors += acade_db.part_issues(_skill_module("select_devices").load_catalog(), [{
+            "PAR1_CHLD2": "1", "TAGNAME": str(attrs["TAG1"]), "MFG": str(attrs.get("MFG") or ""),
+            "CAT": str(attrs["CAT"]), "BLOCK": block}])[0]
+    return errors
+
+
+def _outside_frame(drawing: dict[str, Any]) -> list[str]:
+    """Wires, dots and arrows outside the drawing frame, or in the title block."""
+    fx0, fx1, fy0, fy1 = (float(v) for v in STANDARD["drawing"]["frame_zone"])
+    tx0, tx1, ty0, ty1 = acade_layout.TITLEBLOCK_ZONE
+    points = [("wire", p) for w in drawing.get("wires") or [] for p in (w["p1"], w["p2"])]
+    points += [("dot", p) for p in drawing.get("dots") or []]
+    points += [("arrow", a["point"]) for a in drawing.get("arrows") or []]
+    return [
+        f"{kind} at ({float(p[0]):g}, {float(p[1]):g}) is outside the frame or in the title block"
+        for kind, p in points
+        if not (fx0 <= float(p[0]) <= fx1 and fy0 <= float(p[1]) <= fy1)
+        or (tx0 < float(p[0]) < tx1 and ty0 < float(p[1]) < ty1)
+    ]
 
 
 def _split_wires_at_dots(wires: list[dict[str, Any]], dots: list[list[float]]) -> list[dict[str, Any]]:
@@ -887,9 +869,13 @@ def _split_wires_at_dots(wires: list[dict[str, Any]], dots: list[list[float]]) -
     return result
 
 
-def tool_acade_draw_smart_wires_and_arrows(args: dict[str, Any]) -> dict[str, Any]:
-    """Draw smart ACADE wires via (c:wd_wire_quik) (auto-splitting at T-dots), register VIA_WD_WIRETYPE, insert WDDOT, and Source/Dest arrows."""
-    wire_layers = args.get("wire_layers") or []
+def _wire_layer_warnings(layers: list[str]) -> list[str]:
+    other = sorted(set(layers) - set(acade_standard.wire_layers(STANDARD)))
+    return [f"Wire layers outside the standard: {', '.join(other)}"] if other else []
+
+
+def _wires_lisp(args: dict[str, Any]) -> str:
+    """AutoLISP for wires, dots and signal arrows. Colour and size of each wire type come from its layer name."""
     dots = args.get("dots") or []
     wires = _split_wires_at_dots(args.get("wires") or [], dots)
     prefixes = tuple(p.rstrip("*") for p in STANDARD["layers"]["wire_patterns"])
@@ -897,25 +883,22 @@ def tool_acade_draw_smart_wires_and_arrows(args: dict[str, Any]) -> dict[str, An
     if bad:
         raise ValueError(f"Layers {bad} are not wire layers in the standard ({WIRE_LAYER_FILTER}); ACADE would not treat these lines as wires.")
     arrows = args.get("arrows") or []
-    auto_save = bool(args.get("auto_save", True))
+    for wl in args.get("wire_layers") or []:
+        named = acade_standard.wire_type(str(wl["layer"]))
+        given = tuple(str(wl.get(k) or "") for k in ("wire_color", "wire_size"))
+        if named is None or any(g and g != n for g, n in zip(given, named)):
+            raise ValueError(f"wire_layers: {wl['layer']} does not match colour and size {given} (the layer name decides them).")
 
-    reg_exprs = ['(regapp "VIA_WD_WIRETYPE")']
-    for wl in wire_layers:
-        lname = wl["layer"]
-        wcol = wl.get("wire_color", "")
-        wsize = wl.get("wire_size", "")
-        reg_exprs.append(
-            f'(if (setq _le (tblobjname "LAYER" {_lisp_str(lname)})) '
-            f'(progn (setq _ed (vl-remove-if \'(lambda (x) (= (car x) -3)) (entget _le \'("VIA_WD_WIRETYPE")))) '
-            f'(entmod (append _ed (list (list -3 (list "VIA_WD_WIRETYPE" (cons 1000 {_lisp_str(wcol)}) (cons 1000 {_lisp_str(wsize)}))))))))'
-        )
+    outside = _outside_frame({"wires": wires, "dots": dots, "arrows": arrows})
+    if outside:
+        raise ValueError("; ".join(outside))
 
-    wire_exprs = []
+    wire_exprs = [_set_layer_lisp(str(wl["layer"])) for wl in args.get("wire_layers") or []]
     for w in wires:
         p1, p2 = w["p1"], w["p2"]
         lyr = w["layer"]
         wire_exprs.append(
-            _set_layer_lisp(_lisp_str(lyr)) +
+            _set_layer_lisp(lyr) +
             f'(c:wd_wire_quik \'({float(p1[0])} {float(p1[1])} 0.0) \'({float(p2[0])} {float(p2[1])} 0.0) nil)'
         )
 
@@ -939,8 +922,14 @@ def tool_acade_draw_smart_wires_and_arrows(args: dict[str, Any]) -> dict[str, An
         )
     # No wd_retag_update_noprompts here: flag 97 renames every component without a fixed tag (-K7 became -02KF1).
 
-    lisp_body = f"{' '.join(reg_exprs)} {' '.join(wire_exprs)} {' '.join(dot_exprs)} {' '.join(arrow_exprs)}"
-    return _run_acade_lisp_checked(lisp_body, ["c:wd_wire_quik", "c:wd_insym2", "c:wd_modattrval"], auto_save=auto_save)
+    return " ".join(wire_exprs + dot_exprs + arrow_exprs)
+
+
+def tool_acade_draw_smart_wires_and_arrows(args: dict[str, Any]) -> dict[str, Any]:
+    """Draw ACADE wires with real wire types (split at tee dots), WDDOT and source/destination arrows."""
+    res = _run_acade_lisp_checked(_wires_lisp(args), WIRE_FUNCTIONS, auto_save=bool(args.get("auto_save", True)))
+    res["warnings"] = _wire_layer_warnings([str(w["layer"]) for w in args.get("wires") or []])
+    return res
 
 
 V_TO_H_PLC_RUNG_SYMBOL = {
@@ -1019,7 +1008,7 @@ def tool_acade_build_plc_from_csv(args: dict[str, Any]) -> dict[str, Any]:
         if not mod_items:
             raise ValueError(f"page_index={page_index} out of range for {total_modules} PLC modules (total_pages={total_pages}).")
 
-    lisp_parts: list[str] = ['(regapp "VIA_WD_WIRETYPE")']
+    lisp_parts: list[str] = []
     for mod_idx, ((rack, slot, code), ch_rows) in enumerate(mod_items):
         if len(ch_rows) > 10:
             raise ValueError(
@@ -1077,7 +1066,7 @@ def tool_acade_build_plc_from_csv(args: dict[str, Any]) -> dict[str, Any]:
                 pe_x = mx - 68.0
                 # Wire segment 1: HP1WA-D X4TERM_ (mx-7.0) -> ht0001 X1TERM01 (term_x+1.25)
                 lisp_parts.append(
-                    _set_layer_lisp(_lisp_str(wtype)) +
+                    _set_layer_lisp(wtype) +
                     f'(c:wd_wire_quik \'({mx - 7.0} {cy} 0.0) \'({term_x + 1.25} {cy} 0.0) nil)'
                 )
                 # Insert intermediate terminal ht0001 (-X1 / -X2 / -X3)
@@ -1095,7 +1084,7 @@ def tool_acade_build_plc_from_csv(args: dict[str, Any]) -> dict[str, Any]:
                 )
                 # Wire segment 2: ht0001 X4TERM01 (term_x-1.25) -> H* peripheral X1TERM02 (pe_x+7.5)
                 lisp_parts.append(
-                    _set_layer_lisp(_lisp_str(wtype)) +
+                    _set_layer_lisp(wtype) +
                     f'(c:wd_wire_quik \'({term_x - 1.25} {cy} 0.0) \'({pe_x + 7.5} {cy} 0.0) nil)'
                 )
                 # Insert horizontal peripheral symbol (X4TERM01 @ -7.5, X1TERM02 @ +7.5). MFG/CAT come from the CSV only:
@@ -1118,7 +1107,7 @@ def tool_acade_build_plc_from_csv(args: dict[str, Any]) -> dict[str, Any]:
                 )
                 # Wire segment 3 (Closed-Circuit Return / Supply): H* X4TERM01 (pe_x-7.5) -> Common Rail (rail_x)
                 lisp_parts.append(
-                    _set_layer_lisp(_lisp_str(common_layer)) +
+                    _set_layer_lisp(common_layer) +
                     f'(c:wd_wire_quik \'({pe_x - 7.5} {cy} 0.0) \'({rail_x} {cy} 0.0) nil)'
                 )
             else:
@@ -1127,7 +1116,7 @@ def tool_acade_build_plc_from_csv(args: dict[str, Any]) -> dict[str, Any]:
                 t_strip = str(args.get("terminal_strip") or (f"-X{rack_idx + 1}" if rack_idx > 0 else ("-X3" if is_do_mod else "-X2")))
                 t_num = f"S{slot}.{ch_idx + 1}"
                 lisp_parts.append(
-                    _set_layer_lisp(_lisp_str(wtype)) +
+                    _set_layer_lisp(wtype) +
                     f'(c:wd_wire_quik \'({mx - 7.0} {cy} 0.0) \'({term_x + 1.25} {cy} 0.0) nil) '
                     f'(setq _tm (_agy_ins "ht0001" \'({term_x} {cy} 0.0) 1.0 nil)) '
                     f'(if _tm (progn '
@@ -1145,7 +1134,7 @@ def tool_acade_build_plc_from_csv(args: dict[str, Any]) -> dict[str, Any]:
             pts_y = [top_y, *wired_ys]
             for ya, yb in zip(pts_y[:-1], pts_y[1:]):
                 lisp_parts.append(
-                    _set_layer_lisp(_lisp_str(common_layer)) +
+                    _set_layer_lisp(common_layer) +
                     f'(c:wd_wire_quik \'({rail_x} {ya} 0.0) \'({rail_x} {yb} 0.0) nil)'
                 )
             for ty in wired_ys[:-1]:
@@ -1160,10 +1149,10 @@ def tool_acade_build_plc_from_csv(args: dict[str, Any]) -> dict[str, Any]:
                 f'(c:wd_modattrval _ca "WIRENO" {_lisp_str(common_wno)} nil) (entupd _ca)))'
             )
 
-    lisp_body = " ".join(lisp_parts) if len(lisp_parts) > 1 else '(princ "No PLC rows")'
+    lisp_body = " ".join(lisp_parts)
     res = _run_acade_lisp_checked(
         lisp_body,
-        ["c:wd_insym2", "c:wd_modattrval", "c:wd_wire_quik"],
+        WIRE_FUNCTIONS,
         auto_save=bool(args.get("auto_save", True)),
         timeout_sec=55.0,
     )
@@ -1303,8 +1292,79 @@ def tool_acade_sync_panel_footprints(args: dict[str, Any]) -> dict[str, Any]:
     return res
 
 
+REBUILD_HINT = "save every sheet, then run acade_run_reports_and_retag; place several reports in one acade_execute_plan"
+WIRES_CHANGED = "The from/to list is now out of date: run acade_run_reports_and_retag after the last edit."
+NUMBER_FUNCTIONS = ["c:wd_putwn", "c:wd_putwnf", "c:ace_get_wnum", "c:wd_getattrval", "c:wd_modattrval", "c:wd_tb_process_one"]
+
+
+def _number_wires_lisp(replace_unlinked: bool = False) -> str:
+    """AutoLISP that numbers every wire network without a number, through ACADE (c:wd_putwnf / c:wd_putwn).
+
+    - Signal arrows give their network a fixed number; the others get sheet + counter, from left to right and top to bottom.
+    - Existing numbers are kept. Any wire still without a number, or an arrow that disagrees with its network, is an error.
+    - Number blocks that belong to no network (older versions of this tool inserted them) are an error unless
+      replace_unlinked is true; then they are deleted first.
+    """
+    return (
+        '(defun _agy_num (w / g) (setq g (c:ace_get_wnum w)) (if (and g (car g) (/= (car g) "")) (car g))) '
+        '(defun _agy_wires (/ s i r) (setq i 0 s (ssget "_X" (list (cons 0 "LINE") (cons 410 "Model") '
+        f'(cons 8 "{WIRE_LAYER_FILTER}")))) '
+        '(repeat (if s (sslength s) 0) (setq r (cons (ssname s i) r) i (1+ i))) r) '
+        '(defun _agy_blocks (n / s i r) (setq i 0 s (ssget "_X" (list (cons 0 "INSERT") (cons 410 "Model") (cons 2 n)))) '
+        '(repeat (if s (sslength s) 0) (setq r (cons (ssname s i) r) i (1+ i))) r) '
+        '(defun _agy_key (w / a b) (setq a (cdr (assoc 10 (entget w))) b (cdr (assoc 11 (entget w)))) '
+        '(list (min (car a) (car b)) (max (cadr a) (cadr b)))) '
+        '(setq _ws (_agy_wires) _sh nil _fix 0 _new 0 _n 1 _del 0) '
+        '(if (setq _wm (_agy_blocks "WD_M")) (setq _sh (c:wd_getattrval (car _wm) "SHEET"))) '
+        '(if (and _ws (or (null _sh) (= _sh ""))) (_agy_fail "WD_M has no SHEET number, so the wires cannot be numbered")) '
+        # Number blocks that no network owns.
+        '(setq _own nil) (foreach _w _ws (setq _g (c:ace_get_wnum _w)) '
+        '(if (and _g (cadr _g) (not (member (cadr _g) _own))) (setq _own (cons (cadr _g) _own)))) '
+        '(setq _loose (vl-remove-if (function (lambda (b) (member b _own))) (_agy_blocks "WD_WN*"))) '
+        + ('(foreach _b _loose (entdel _b) (setq _del (1+ _del))) ' if replace_unlinked else
+           '(if _loose (_agy_fail (strcat (itoa (length _loose)) " wire number(s) on this sheet are not linked to any wire. '
+           'Show the user, then use replace_unlinked_numbers=true to replace them"))) ')
+        + '(foreach _a (_agy_blocks "HA?S*,HA?D*") (setq _p (cdr (assoc 10 (entget _a))) _v (c:wd_getattrval _a "WIRENO")) '
+        '(if (and _v (/= _v "")) (foreach _w _ws '
+        '(if (and (or (< (distance _p (cdr (assoc 10 (entget _w)))) 1.0) (< (distance _p (cdr (assoc 11 (entget _w)))) 1.0)) '
+        '(/= (_agy_num _w) _v)) (progn (c:wd_putwnf _w _v) (setq _fix (1+ _fix))))))) '
+        '(foreach _a (_agy_blocks "HA?S*,HA?D*") (setq _p (cdr (assoc 10 (entget _a))) _v (c:wd_getattrval _a "WIRENO")) '
+        '(if (and _v (/= _v "")) (foreach _w _ws '
+        '(if (and (or (< (distance _p (cdr (assoc 10 (entget _w)))) 1.0) (< (distance _p (cdr (assoc 11 (entget _w)))) 1.0)) '
+        '(/= (_agy_num _w) _v)) (_agy_fail (strcat "signal arrow " (c:wd_getattrval _a "SIGCODE") " has wire number " _v '
+        '" but its network has " (cond ((_agy_num _w)) (T "none")))))))) '
+        '(setq _used (mapcar (function _agy_num) _ws)) '
+        '(setq _ord (vl-sort (mapcar (function (lambda (w) (list (_agy_key w) w))) _ws) (function (lambda (a b) '
+        '(if (equal (car (car a)) (car (car b)) 0.5) (> (cadr (car a)) (cadr (car b))) (< (car (car a)) (car (car b)))))))) '
+        '(foreach _it _ord (setq _w (cadr _it)) (if (null (_agy_num _w)) (progn '
+        '(while (member (setq _v (strcat _sh (if (< _n 10) "0" "") (itoa _n))) _used) (setq _n (1+ _n))) '
+        '(c:wd_putwn _w _v) (setq _n (1+ _n) _new (1+ _new))))) '
+        '(setq _bad 0) (foreach _w _ws (if (null (_agy_num _w)) (setq _bad (1+ _bad)))) '
+        '(if (> _bad 0) (_agy_fail (strcat (itoa _bad) " wire(s) could not be numbered"))) '
+        '(setq _agy_out (strcat (itoa (length _ws)) " wires numbered, " (itoa _new) " new numbers, " (itoa _fix) '
+        '" fixed by signal arrows, " (itoa _del) " unlinked numbers replaced"))'
+    )
+
+
+def _rebuild_project_db() -> None:
+    """Rebuild the active project's database from the SAVED drawings, then its from/to tables (WFRM2ALL, WNETLST).
+
+    Nothing may be saved afterwards: ACADE compares each drawing's save time with the database.
+    """
+    out = _eval_in_acad_lisp(
+        f'(progn (vl-load-com) {_lisp_acade_load()} (if (null c:ace_update_WFRM2ALL) "ACADE function c:ace_update_WFRM2ALL is not loaded" '
+        '(progn (setq _fd (getvar "FILEDIA") _r (vl-catch-all-apply (function (lambda () (setvar "FILEDIA" 0) '
+        '(command "_AEREBUILDDB") (c:ace_update_WFRM2ALL 0))))) (setvar "FILEDIA" _fd) '
+        '(cond ((vl-catch-all-error-p _r) (vl-catch-all-error-message _r)) '
+        '((> (getvar "CMDACTIVE") 0) "ACADE is waiting for input") (T "OK")))))',
+        timeout_sec=180.0,
+    )
+    if out != "OK":
+        raise RuntimeError(f"The sheets are saved, but the project database was not rebuilt: {out}")
+
+
 def tool_acade_run_reports_and_retag(args: dict[str, Any]) -> dict[str, Any]:
-    """Place equipotential %S%N WD_WNH/WD_WNV wire-number blocks (reading WD_M SHEET, grouping connected segments), rebuild DB, retag, and update Title Block."""
+    """Number wires as %S%N through ACADE, update title blocks, save, then rebuild the project database and from/to list."""
     sheet_paths = args.get("sheet_paths") or []
     if STANDARD["formats"]["wire_number"] != "%S%N":
         raise ValueError(f"This tool only numbers wires as %S%N, but the standard says {STANDARD['formats']['wire_number']}.")
@@ -1332,46 +1392,6 @@ def tool_acade_run_reports_and_retag(args: dict[str, Any]) -> dict[str, Any]:
         for i, name in enumerate(given, start=1):
             numbers.setdefault(name, f"{i:02d}")
 
-    # Read real SHEET attribute from WD_M, group connected LINE segments into equipotential nets, skip fixed arrows & already-numbered nets
-    wnum_lisp = (
-        '(defun _wdm_sheet (/ ss e n d sh) (setq sh "01") '
-        '(if (setq ss (ssget "X" \'((0 . "INSERT") (2 . "WD_M")))) '
-        '(progn (setq e (ssname ss 0) n (entnext e)) '
-        '(while (and n (= (cdr (assoc 0 (entget n))) "ATTRIB")) '
-        '(setq d (entget n)) (if (= (strcase (cdr (assoc 2 d))) "SHEET") (setq sh (cdr (assoc 1 d)))) '
-        '(setq n (entnext n))))) sh) '
-        '(defun _ptk (p) (strcat (rtos (car p) 2 1) "," (rtos (cadr p) 2 1))) '
-        f'(setq _sh (_wdm_sheet) _wss (ssget "X" \'((0 . "LINE") (8 . "{WIRE_LAYER_FILTER}")))) '
-        '(if _wss (progn (setq _segs nil _wi 0) '
-        '(while (< _wi (sslength _wss)) '
-        '(setq _we (entget (ssname _wss _wi)) _p1 (cdr (assoc 10 _we)) _p2 (cdr (assoc 11 _we)) '
-        '_segs (cons (list (_ptk _p1) (_ptk _p2) _p1 _p2) _segs) _wi (1+ _wi))) '
-        '(setq _visited nil _wn 1) '
-        '(foreach _s _segs '
-        '(if (not (member (car _s) _visited)) '
-        '(progn (setq _queue (list (car _s) (cadr _s)) _net nil _has_num nil) '
-        '(while _queue (setq _cur (car _queue) _queue (cdr _queue)) '
-        '(if (not (member _cur _visited)) '
-        '(progn (setq _visited (cons _cur _visited)) '
-        '(foreach _cand _segs '
-        '(if (or (= (car _cand) _cur) (= (cadr _cand) _cur)) '
-        '(progn (setq _net (cons _cand _net)) '
-        '(if (not (member (car _cand) _visited)) (setq _queue (cons (car _cand) _queue))) '
-        '(if (not (member (cadr _cand) _visited)) (setq _queue (cons (cadr _cand) _queue))))))))) '
-        '(foreach _ns _net '
-        '(setq _np1 (caddr _ns) _np2 (cadddr _ns) _mx (/ (+ (car _np1) (car _np2)) 2.0) _my (/ (+ (cadr _np1) (cadr _np2)) 2.0)) '
-        '(if (or (ssget "C" (list (- _mx 4.0) (- _my 4.0)) (list (+ _mx 4.0) (+ _my 4.0)) \'((0 . "INSERT") (2 . "WD_WN*"))) '
-        '(ssget "C" (list (- (car _np1) 2.0) (- (cadr _np1) 2.0)) (list (+ (car _np1) 2.0) (+ (cadr _np1) 2.0)) \'((0 . "INSERT") (2 . "HA1*"))) '
-        '(ssget "C" (list (- (car _np2) 2.0) (- (cadr _np2) 2.0)) (list (+ (car _np2) 2.0) (+ (cadr _np2) 2.0)) \'((0 . "INSERT") (2 . "HA1*")))) '
-        '(setq _has_num T))) '
-        '(if (and (not _has_num) _net) '
-        '(progn (setq _rep (car _net) _rp1 (caddr _rep) _rp2 (cadddr _rep) '
-        '_mx (/ (+ (car _rp1) (car _rp2)) 2.0) _my (/ (+ (cadr _rp1) (cadr _rp2)) 2.0) '
-        '_blk (if (> (abs (- (car _rp2) (car _rp1))) (abs (- (cadr _rp2) (cadr _rp1)))) "WD_WNH" "WD_WNV") '
-        '_wno (strcat _sh (if (< _wn 10) "0" "") (itoa _wn)) '
-        '_wb (_agy_ins _blk (list _mx _my 0.0) 1.0 nil)) '
-        '(if _wb (progn (c:wd_modattrval _wb "WIRENO" _wno nil) (entupd _wb))) (setq _wn (1+ _wn)))))))))'
-    )
     # Flag 97 renames components that have no fixed tag and separates child contacts from their coils: only on request.
     retag = bool(args.get("retag_components", False))
     tb_update = (
@@ -1386,19 +1406,17 @@ def tool_acade_run_reports_and_retag(args: dict[str, Any]) -> dict[str, Any]:
         '(entmod (subst (cons 1 (vl-filename-base (getvar "DWGNAME"))) (assoc 1 _nd) _nd))) '
         '(setq _na (entnext _na))) (entupd _ne) (setq _ni (1+ _ni))))) '
     )
-    lisp_body = (
-        '(setvar "FILEDIA" 0) '
-        f'{wnum_lisp} '
-        '(command "_AEREBUILDDB") '
-        f'{"(c:wd_retag_update_noprompts 97 nil) " if retag else ""}'
-        f'{tb_update}'
-        '(setvar "FILEDIA" 1)'
-    )
-    req_fns = ["c:wd_insym2", "c:wd_modattrval", "c:wd_tb_process_one"]
-    if retag:
-        req_fns.append("c:wd_retag_update_noprompts")
-    res = _run_acade_lisp_checked(lisp_body, req_fns, auto_save=bool(args.get("auto_save", True)))
-    res["components_retagged"] = retag
+    number = _number_wires_lisp(bool(args.get("replace_unlinked_numbers", False)))
+    auto_save = bool(args.get("auto_save", True))
+    res: dict[str, Any] = {"components_retagged": retag, "wire_numbers": {}}
+    warnings: list[str] = []
+    retag_lisp = "(c:wd_retag_update_noprompts 97 nil) " if retag else ""
+    retag_fns = ["c:wd_retag_update_noprompts"] if retag else []
+    if not sheet_paths:  # with sheet_paths, only the listed sheets are numbered
+        out = _run_acade_lisp_checked(f"{retag_lisp}{number} {tb_update}", NUMBER_FUNCTIONS + retag_fns, auto_save=auto_save, timeout_sec=120.0)
+        res["wire_numbers"][out["document"]] = out.get("output", "")
+    elif retag:
+        _run_acade_lisp_checked(retag_lisp, retag_fns, auto_save=auto_save, timeout_sec=120.0)
 
     # Stamp WD_M.SHEET and TITLE_BLOCK_A3_BILINGUAL on every given sheet
     total_sh = max(len(wdp_sheets), len(sheet_paths), 1)
@@ -1413,17 +1431,25 @@ def tool_acade_run_reports_and_retag(args: dict[str, Any]) -> dict[str, Any]:
                 tb_map.pop(field, None)
         sync_tb_lisp = _lisp_sync_wdm_and_titleblock(sh_str, tb_map)
         tool_autocad_open_or_new({"path": str(sp_path)})
-        _run_acade_lisp_checked(
+        out = _run_acade_lisp_checked(
             # SHEET is needed before numbering; the second sync restores what wd_tb_process_one overwrites (e.g. DWG_NO).
-            f'{sync_tb_lisp} {wnum_lisp} {tb_update} {sync_tb_lisp}',
-            ["c:wd_insym2", "c:wd_modattrval", "c:wd_tb_process_one"],
+            f'{sync_tb_lisp} {number} {tb_update} {sync_tb_lisp}',
+            NUMBER_FUNCTIONS,
             auto_save=True,
+            timeout_sec=120.0,
         )
+        res["wire_numbers"][sp_path.name] = out.get("output", "")
     if sheet_paths:
-        _run_acade_lisp_checked('(command "_AEREBUILDDB")', ["c:wd_insym2"], auto_save=True)
-        res["warnings"] = sheet_warnings + _titleblock_warnings(wdp_descs) if wdp_descs else sheet_warnings + [
+        warnings += sheet_warnings + (_titleblock_warnings(wdp_descs) if wdp_descs else [
             "No .wdp project data found: project fields in the title blocks were not written from the project. Pass wdp_path."
-        ]
+        ])
+    if auto_save or sheet_paths:
+        _rebuild_project_db()
+        res["database_rebuilt"] = True
+    else:
+        res["database_rebuilt"] = False
+        warnings.append("The sheet was not saved, so the project database was not rebuilt and is now out of date.")
+    res["warnings"] = warnings
     return res
 
 
@@ -1445,7 +1471,8 @@ def tool_acade_place_db_reports_on_drawing(args: dict[str, Any]) -> dict[str, An
     elif report_type == "WIRE_FROM_TO":
         sql = (
             "SELECT w.WIRENO, w.NAM1, w.PIN1, w.NAM2, w.PIN2, wt.WIRECOLOR, wt.WIRESIZE, w.WLAY1 "
-            "FROM [WFRM2ALL] w LEFT JOIN [WIRETYPE] wt ON w.WLAY1 = wt.LAYNAME ORDER BY w.WIRENO"
+            # WIRETYPE has one row per layer and sheet: without the sheet, wires are repeated.
+            "FROM [WFRM2ALL] w LEFT JOIN [WIRETYPE] wt ON (w.WLAY1 = wt.LAYNAME AND w.DWGIX1 = wt.DWGIX) ORDER BY w.WIRENO"
         )
         headers = ["WIRE NO", "FROM TAG", "PIN1", "TO TAG", "PIN2", "COLOR", "SIZE", "LAYER"]
     elif report_type == "PLCIO":
@@ -1463,8 +1490,14 @@ def tool_acade_place_db_reports_on_drawing(args: dict[str, Any]) -> dict[str, An
     else:
         raise ValueError(f"Unsupported report_type: {report_type}")
 
+    drawings = acade_db.table(mdb_path, "drawings")
+    stale = acade_db.stale_drawings(drawings, [Path(d["DWGNAME"]) for d in drawings],
+                                    wires=report_type in ("WIRE_FROM_TO", "CABLE_SUMMARY"))
+    if stale:
+        raise RuntimeError(f"{report_type} not placed, its data is out of date ({REBUILD_HINT}): " + "; ".join(stale))
+
     # Query errors are raised, and there is no substitute data: a report must never show values that are not in the database.
-    raw_rows = _odbc_query_mdb(mdb_path, sql)
+    raw_rows =_odbc_query_mdb(mdb_path, sql)
 
     if report_type == "BOM":
         db_rows: list[list[str]] = []
@@ -1661,42 +1694,6 @@ def tool_acade_sheet_state(args: dict[str, Any]) -> dict[str, Any]:
     return res
 
 
-def _field_interface_lisp(drops: list[tuple[float, str]], y_term: float, y_cable: float, m_tag: str, args: dict[str, Any]) -> tuple[list[str], list[str]]:
-    """Terminals (-X) and cable marker (-W) on the vertical drops to a +FIELD load (SKILL §3/§4: field wiring via terminals + cable).
-
-    drops: [(x, conductor)] e.g. [(x1, "U"), (x2, "V"), (x3, "W"), (x_pe, "PE")]. Returns (lisp_list, warnings).
-    """
-    strip = str(args.get("terminal_strip", "-X1"))
-    cable_tag = str(args.get("cable_tag") or ("-W" + m_tag.lstrip("-+=").lstrip("M") if m_tag.lstrip("-").startswith("M") else "-W1"))
-    term_cat = str(args["terminal_cat"])
-    pe_cat = str(args.get("pe_terminal_cat", ""))
-    cable_cat = str(args.get("cable_cat", ""))
-    cable_desc = str(args.get("cable_desc", ""))
-    base = m_tag.lstrip("-+=")
-    lisp: list[str] = []
-    warnings: list[str] = []
-    for idx, (x, cond) in enumerate(drops):
-        is_pe = cond == "PE"
-        lisp.append(_build_symbol_lisp(
-            "vt0001",
-            [x, y_term],
-            {"TAGSTRIP": strip, "TERM01": f"{base}.{cond}", "LOC": "+MAIN_PNL",
-             "MFG": (_catalog_mfg(pe_cat) if pe_cat else "") if is_pe else _catalog_mfg(term_cat),
-             "CAT": pe_cat if is_pe else term_cat},
-            hide=("LOC", "INST"),
-        ))
-        lisp.append(_build_symbol_lisp(
-            "VW01" if idx == 0 else "VW02",
-            [x, y_cable],
-            ({"TAG1": cable_tag, "CAT": cable_cat, "DESC1": cable_desc or f"MOTOR CABLE {m_tag}"} if idx == 0 else {"TAG2": cable_tag}),
-        ))
-    if not pe_cat:
-        warnings.append(f"PE terminal on {strip} for {m_tag} has no catalog number (pass pe_terminal_cat with a verified PE terminal block).")
-    if not cable_cat:
-        warnings.append(f"Cable {cable_tag} has no catalog number (pass cable_cat); size it with acade_select_devices.")
-    return lisp, warnings
-
-
 def _pending_parents(child_tags: list[str], state: "acade_layout.SheetState | None", mdb_path: str | None) -> list[str]:
     """Child tags whose parent coil is neither on this sheet nor (if mdb_path given) in the project Scratch DB."""
     known = set(state.parent_tags) if state else set()
@@ -1709,16 +1706,32 @@ def _pending_parents(child_tags: list[str], state: "acade_layout.SheetState | No
     return sorted(t for t in child_tags if t not in known)
 
 
+def _expand_circuit(args: dict[str, Any], origin_x: float) -> dict[str, Any]:
+    """Exactly what will be drawn for resolved args (no AutoCAD needed)."""
+    ctype = str(args["circuit_type"]).strip().upper()
+    circuit = acade_circuits.load(ctype, SKILL_ROOT / "circuits")
+    bus_ys = [float(v) for v in args.get("bus_ys") or [272.0, 265.0, 258.0, 251.0, 244.0]]  # L1, L2, L3, N, PE
+    return acade_circuits.expand(circuit, args, STANDARD, _catalog_mfg, origin_x, bus_ys)
+
+
+def _circuit_lisp(drawing: dict[str, Any]) -> str:
+    """Wires, dots and arrows first, then the symbols, which cut the wires under them. One block, so one rollback."""
+    symbols = [
+        _build_symbol_lisp(s["block"], s["point"], s["attributes"], poles=s.get("poles", 1),
+                           pole_spacing=s.get("pole_spacing", 10.0), hide=tuple(s.get("hide", ())))
+        for s in drawing["symbols"]
+    ]
+    return " ".join([_wires_lisp(drawing), *symbols])
+
+
 def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
-    """Insert a verified, DRC-clean industrial circuit macro (BUS_3PH_N_PE, DOL_3P, VFD_3P, PSU_24VDC_PELV) with 100% multi-pole & PELV compliance."""
+    """Draw a circuit from circuits/*.json (BUS_3PH_N_PE, DOL_3P, VFD_3P, PSU_24VDC_PELV, SAFETY_3SK1_2CH)."""
     ctype = str(args["circuit_type"]).strip().upper()
     args, errors = _resolve_circuit_args(args)
     if errors:
         raise ValueError(f"{ctype} not drawn: " + "; ".join(errors))
     layout_note: dict[str, Any] = {}
     state = None
-    warnings: list[str] = []
-    child_tags: list[str] = []
     if ctype in acade_layout.MACRO_EXTENTS and not args.get("skip_layout_check"):
         state = _read_sheet_state()
         if args.get("origin_x") in (None, "", "auto"):
@@ -1728,242 +1741,428 @@ def tool_acade_insert_verified_circuit(args: dict[str, Any]) -> dict[str, Any]:
             acade_layout.check_explicit_origin(state, ctype, float(args["origin_x"]))
             layout_note = {"origin_x": float(args["origin_x"]), "auto_placed": False}
     x0 = float(args.get("origin_x") if args.get("origin_x") not in (None, "", "auto") else 90.0)
-    bus_ys = args.get("bus_ys") or [272.0, 265.0, 258.0, 251.0, 244.0]  # L1, L2, L3, N, PE
-    y_l1, y_l2, y_l3, y_n, y_pe = [float(v) for v in bus_ys]
-    auto_save = bool(args.get("auto_save", True))
 
-    wires: list[dict[str, Any]] = []
-    dots: list[list[float]] = []
-    arrows: list[dict[str, Any]] = []
-    sym_lisps: list[str] = []
-
-    if ctype == "BUS_3PH_N_PE":
-        x_end = float(args.get("x_end", 395.0))
-        bus_defs = [
-            (y_l1, "PWR_L1_BN_2.5", "L1", "BUS_L1_400VAC"),
-            (y_l2, "PWR_L2_BK_2.5", "L2", "BUS_L2_400VAC"),
-            (y_l3, "PWR_L3_GY_2.5", "L3", "BUS_L3_400VAC"),
-            (y_n, "PWR_N_BU_2.5", "N", "BUS_N_400VAC"),
-            (y_pe, "PWR_PE_GNYE_2.5", "PE", "BUS_PE"),
-        ]
-        for by, blyr, term_lbl, sig in bus_defs:
-            wires.append({"p1": [42.0, by], "p2": [x_end, by], "layer": blyr})
-            sym_lisps.append(
-                _build_symbol_lisp(
-                    "ht0001",
-                    [40.0, by],
-                    {"TAGSTRIP": "-X0", "TERM01": term_lbl, "MFG": _catalog_mfg(args["terminal_cat"]), "CAT": str(args["terminal_cat"]), "LOC": "+MAIN_PNL"},
-                    hide=("LOC", "INST"),
-                )
-            )
-            arrows.append({"kind": "source", "point": [x_end, by], "sigcode": sig, "wireno": term_lbl})
-
-    elif ctype == "DOL_3P":
-        # Complete 3-pole DOL motor feeder: 3P MPCB (-Q*) + 3P Contactor Contacts (-K*) + Motor (-M*) + isolated PE wire to bottom X8TERM04!
-        x1, x2, x3, x_pe = x0, x0 + 10.0, x0 + 20.0, x0 + 30.0
-        q_tag = str(args.get("mpcb_tag", "-Q2"))
-        k_tag = str(args.get("contactor_tag", "-K1"))
-        m_tag = str(args.get("motor_tag", "-M1"))
-        inst = str(args.get("inst", "=PLC1"))
-        desc1 = str(args.get("desc1", "MOTOR 3P DOL"))
-        m_y = 85.0
-        # 3 phase vertical drops from L1, L2, L3 down to just above motor, then angled cleanly to VMO13 pins (-6.4,+3.9), (0,+7.5), (+6.4,+3.9)
-        wires.extend([
-            {"p1": [x1, y_l1], "p2": [x1, m_y + 12.0], "layer": "PWR_L1_BN_2.5"},
-            {"p1": [x1, m_y + 12.0], "p2": [x2 - 6.4, m_y + 3.9], "layer": "PWR_L1_BN_2.5"},
-            {"p1": [x2, y_l2], "p2": [x2, m_y + 7.5], "layer": "PWR_L2_BK_2.5"},
-            {"p1": [x3, y_l3], "p2": [x3, m_y + 12.0], "layer": "PWR_L3_GY_2.5"},
-            {"p1": [x3, m_y + 12.0], "p2": [x2 + 6.4, m_y + 3.9], "layer": "PWR_L3_GY_2.5"},
-            # Dedicated PE drop at x_pe (NEVER touching L1/L2/L3!) going under motor to bottom PE pin X8TERM04 @ (x2, m_y - 7.5)
-            {"p1": [x_pe, y_pe], "p2": [x_pe, m_y - 14.0], "layer": "PWR_PE_GNYE_2.5"},
-            {"p1": [x_pe, m_y - 14.0], "p2": [x2, m_y - 14.0], "layer": "PWR_PE_GNYE_2.5"},
-            {"p1": [x2, m_y - 14.0], "p2": [x2, m_y - 7.5], "layer": "PWR_PE_GNYE_2.5"},
-        ])
-        dots.extend([[x1, y_l1], [x2, y_l2], [x3, y_l3], [x_pe, y_pe]])
-        sym_lisps.extend([
-            _build_symbol_lisp(
-                "VCB11Q13",
-                [x1, 215.0],
-                {"TAG1": q_tag, "MFG": _catalog_mfg(args["mpcb_cat"]), "CAT": str(args["mpcb_cat"]), "LOC": "+MAIN_PNL", "INST": inst, "DESC1": f"MPCB {m_tag}"},
-                poles=3,
-                pole_spacing=10.0,
-            ),
-            _build_symbol_lisp(
-                "VCR21",
-                [x1, 155.0],
-                {"TAG2": k_tag, "LOC": "+MAIN_PNL", "INST": inst, "DESC1": f"MAIN CONTACTS {k_tag}"},
-                poles=3,
-                pole_spacing=10.0,
-            ),
-            _build_symbol_lisp(
-                "VMO13",
-                [x2, m_y],
-                {"TAG1": m_tag, "MFG": _catalog_mfg(args["motor_cat"]), "CAT": str(args["motor_cat"]), "LOC": "+FIELD", "INST": inst, "DESC1": desc1},
-            ),
-        ])
-        fi_lisp, fi_warn = _field_interface_lisp([(x1, "U"), (x2, "V"), (x3, "W"), (x_pe, "PE")], 125.0, 110.0, m_tag, args)
-        sym_lisps.extend(fi_lisp)
-        warnings.extend(fi_warn)
-        child_tags.append(k_tag)
-
-    elif ctype == "VFD_3P":
-        # Complete 3-pole VFD feeder using VU1_VFD_3P (w=52, h=64): top X2TERM01..03 @ +11,+26,+41; bot X8TERM04..07 @ +8,+20,+32,+44(PE)
-        q_tag = str(args.get("mpcb_tag", "-Q6"))
-        u_tag = str(args.get("vfd_tag", "-U1"))
-        m_tag = str(args.get("motor_tag", "-M2"))
-        inst = str(args.get("inst", "=PLC1"))
-        u_x, u_y = x0, 128.0  # VU1_VFD_3P spans X=[x0..x0+52], Y=[128..192]; top pins at Y=197, bot pins at Y=123
-        x_l1, x_l2, x_l3 = u_x + 11.0, u_x + 26.0, u_x + 41.0
-        x_u, x_v, x_w, x_pe = u_x + 8.0, u_x + 20.0, u_x + 32.0, u_x + 44.0
-        m_y = 75.0
-        wires.extend([
-            {"p1": [x_l1, y_l1], "p2": [x_l1, u_y + 69.0], "layer": "PWR_L1_BN_2.5"},
-            {"p1": [x_l2, y_l2], "p2": [x_l2, u_y + 69.0], "layer": "PWR_L2_BK_2.5"},
-            {"p1": [x_l3, y_l3], "p2": [x_l3, u_y + 69.0], "layer": "PWR_L3_GY_2.5"},
-            # VFD chassis PE from PE bus around right side to bottom PE pin (x_pe, u_y - 5.0)
-            {"p1": [u_x + 58.0, y_pe], "p2": [u_x + 58.0, u_y - 12.0], "layer": "PWR_PE_GNYE_2.5"},
-            {"p1": [u_x + 58.0, u_y - 12.0], "p2": [x_pe, u_y - 12.0], "layer": "PWR_PE_GNYE_2.5"},
-            {"p1": [x_pe, u_y - 12.0], "p2": [x_pe, u_y - 5.0], "layer": "PWR_PE_GNYE_2.5"},
-            # VFD U, V, W outputs to VMO13 @ (x_v, m_y) + Motor PE to bottom X8TERM04
-            {"p1": [x_u, u_y - 5.0], "p2": [x_u, m_y + 12.0], "layer": "PWR_L1_BN_2.5"},
-            {"p1": [x_u, m_y + 12.0], "p2": [x_v - 6.4, m_y + 3.9], "layer": "PWR_L1_BN_2.5"},
-            {"p1": [x_v, u_y - 5.0], "p2": [x_v, m_y + 7.5], "layer": "PWR_L2_BK_2.5"},
-            {"p1": [x_w, u_y - 5.0], "p2": [x_w, m_y + 12.0], "layer": "PWR_L3_GY_2.5"},
-            {"p1": [x_w, m_y + 12.0], "p2": [x_v + 6.4, m_y + 3.9], "layer": "PWR_L3_GY_2.5"},
-            {"p1": [x_pe, u_y - 12.0], "p2": [x_pe, m_y - 14.0], "layer": "PWR_PE_GNYE_2.5"},
-            {"p1": [x_pe, m_y - 14.0], "p2": [x_v, m_y - 14.0], "layer": "PWR_PE_GNYE_2.5"},
-            {"p1": [x_v, m_y - 14.0], "p2": [x_v, m_y - 7.5], "layer": "PWR_PE_GNYE_2.5"},
-        ])
-        dots.extend([[x_l1, y_l1], [x_l2, y_l2], [x_l3, y_l3], [u_x + 58.0, y_pe], [x_pe, u_y - 12.0]])
-        sym_lisps.extend([
-            _build_symbol_lisp(
-                "VCB11Q13",
-                [x_l1, 229.0],  # 3 mm above the old position: pin number "6" printed over the VFD's INST text
-                {"TAG1": q_tag, "MFG": _catalog_mfg(args["mpcb_cat"]), "CAT": str(args["mpcb_cat"]), "LOC": "+MAIN_PNL", "INST": inst, "DESC1": f"INPUT PROTECTION {u_tag}"},
-                poles=3,
-                pole_spacing=15.0,
-            ),
-            _build_symbol_lisp(
-                "VU1_VFD_3P",
-                [u_x, u_y],
-                {"TAG1": u_tag, "MFG": _catalog_mfg(args["vfd_cat"]), "CAT": str(args["vfd_cat"]), "LOC": "+MAIN_PNL", "INST": inst, "DESC1": str(args.get("desc1", "VFD"))},
-            ),
-            _build_symbol_lisp(
-                "VMO13",
-                [x_v, m_y],
-                {"TAG1": m_tag, "MFG": _catalog_mfg(args["motor_cat"]), "CAT": str(args["motor_cat"]), "LOC": "+FIELD", "INST": inst, "DESC1": f"MOTOR {m_tag}"},
-            ),
-        ])
-        fi_lisp, fi_warn = _field_interface_lisp([(x_u, "U"), (x_v, "V"), (x_w, "W"), (x_pe, "PE")], 108.0, 97.0, m_tag, args)
-        sym_lisps.extend(fi_lisp)
-        warnings.extend(fi_warn)
-
-    elif ctype == "PSU_24VDC_PELV":
-        # Complete IEC 60204-1 Grounded PELV 24VDC Power Supply:
-        # 2-pole MCB (-Q3) cutting BOTH L and N -> VG1_PSU_24V top L1(+8), N(+21), PE(+34);
-        # Bottom isolated +24V(+12) & 0V(+30) -> 0VDC grounded to PE bar + paired Source Arrows!
-        psu_mcb = _skill_module("design_checks").PSU_MCB_CAT
-        q_tag = str(args.get("mcb_tag", "-Q3"))
-        g_tag = str(args.get("psu_tag", "-G1"))
-        inst = str(args.get("inst", "=MAIN"))
-        phase_bus_y = {"L1": y_l1, "L2": y_l2, "L3": y_l3}.get(str(args.get("phase", "L1")).upper(), y_l1)
-        phase_lyr = {"L1": "PWR_L1_BN_2.5", "L2": "PWR_L2_BK_2.5", "L3": "PWR_L3_GY_2.5"}.get(str(args.get("phase", "L1")).upper(), "PWR_L1_BN_2.5")
-        sig_24v = str(args.get("sig_24v", "BUS_24VDC_PELV"))
-        sig_0v = str(args.get("sig_0v", "BUS_0VDC_PELV"))
-        wno_24v = str(args.get("wno_24v", "+24VDC"))
-        wno_0v = str(args.get("wno_0v", "0VDC"))
-
-        g_x, g_y = x0, 125.0  # VG1_PSU_24V (w=42, h=46): top pins @ Y=176 (+8 L1, +21 N, +34 PE); bot pins @ Y=120 (+12 +24V, +30 0V)
-        x_l, x_n, x_pe = g_x + 8.0, g_x + 21.0, g_x + 34.0
-        x_24v, x_0v = g_x + 12.0, g_x + 30.0
-        out_24_y = float(args.get("out_24_y", 96.0))
-        out_0v_y = float(args.get("out_0v_y", 82.0))
-        arr_x = float(args.get("arrow_x", min(395.0, g_x + 75.0)))
-
-        wires.extend([
-            # AC Input L, N (both cut through 2-pole MCB -Q3!) + PE into VG1_PSU_24V top pins
-            {"p1": [x_l, phase_bus_y], "p2": [x_l, g_y + 51.0], "layer": phase_lyr},
-            {"p1": [x_n, y_n], "p2": [x_n, g_y + 51.0], "layer": "PWR_N_BU_2.5"},
-            {"p1": [x_pe, y_pe], "p2": [x_pe, g_y + 51.0], "layer": "PWR_PE_GNYE_2.5"},
-            # Galvanically isolated DC Output +24VDC & 0VDC from bottom pins
-            {"p1": [x_24v, g_y - 5.0], "p2": [x_24v, out_24_y], "layer": "CTRL_24VDC_DBU_0.75"},
-            {"p1": [x_24v, out_24_y], "p2": [arr_x, out_24_y], "layer": "CTRL_24VDC_DBU_0.75"},
-            {"p1": [x_0v, g_y - 5.0], "p2": [x_0v, out_0v_y], "layer": "CTRL_0VDC_BUWH_0.75"},
-            {"p1": [x_0v, out_0v_y], "p2": [arr_x, out_0v_y], "layer": "CTRL_0VDC_BUWH_0.75"},
-            # IEC 60204-1 Grounded PELV bond: 0VDC bonded to PE via dedicated PE link at x_pe + 10
-            {"p1": [g_x + 46.0, y_pe], "p2": [g_x + 46.0, out_0v_y], "layer": "PWR_PE_GNYE_2.5"},
-            {"p1": [x_0v, out_0v_y], "p2": [g_x + 46.0, out_0v_y], "layer": "PWR_PE_GNYE_2.5"},
-        ])
-        dots.extend([[x_l, phase_bus_y], [x_n, y_n], [x_pe, y_pe], [g_x + 46.0, y_pe], [x_0v, out_0v_y]])
-        arrows.extend([
-            {"kind": "source", "point": [arr_x, out_24_y], "sigcode": sig_24v, "wireno": wno_24v},
-            {"kind": "source", "point": [arr_x, out_0v_y], "sigcode": sig_0v, "wireno": wno_0v},
-        ])
-        sym_lisps.extend([
-            _build_symbol_lisp(
-                "VCB11Q13",
-                [x_l, 222.0],
-                {"TAG1": q_tag, "MFG": _catalog_mfg(psu_mcb), "CAT": psu_mcb, "LOC": "+MAIN_PNL", "INST": inst, "DESC1": f"MCB 2P 10A {g_tag}"},
-                poles=2,
-                pole_spacing=13.0,
-            ),
-            _build_symbol_lisp(
-                "VG1_PSU_24V",
-                [g_x, g_y],
-                {"TAG1": g_tag, "MFG": _catalog_mfg(args["psu_cat"]), "CAT": str(args["psu_cat"]), "LOC": "+MAIN_PNL", "INST": inst, "DESC1": str(args.get("desc1", "POWER SUPPLY 24VDC PELV"))},
-            ),
-        ])
-    elif ctype == "SAFETY_3SK1_2CH":
-        # Complete ISO 13849-1 Category 4 / PLe Dual-Channel Safety Relay (VK1_SAFE 3SK1 + 2-Channel E-Stop VPB12/VPB22)
-        s_tag = str(args.get("estop_tag", "-S10"))
-        k_tag = str(args.get("safety_tag", "-K_SAF1"))
-        inst = str(args.get("inst", "=SAFETY"))
-        k_x, k_y = x0, 125.0  # VK1_SAFE (w=56, h=50): top @ Y=180 (+8 A1, +20 S12, +34 S22, +48 13); bot @ Y=120 (+8 A2, +20 S11, +34 S21, +48 14); right @ X=k_x+61 (Y1=+34, Y2=+18)
-        x_a1, x_ch1, x_ch2, x_en = k_x + 8.0, k_x + 20.0, k_x + 34.0, k_x + 48.0
-        wires.extend([
-            # +24VDC supply to A1 and Enable Contact 13
-            {"p1": [x_a1, 250.0], "p2": [x_a1, k_y + 55.0], "layer": "CTRL_24VDC_DBU_0.75"},
-            {"p1": [x_en, 250.0], "p2": [x_en, k_y + 55.0], "layer": "CTRL_24VDC_DBU_0.75"},
-            # Dual-channel E-Stop loops: S11 (bottom) -> E-Stop Ch1 -> S12 (top), and S21 (bottom) -> E-Stop Ch2 -> S22 (top)
-            {"p1": [x_ch1, 242.0], "p2": [x_ch1, k_y + 55.0], "layer": "SAFE_24VDC_YE_0.75"},
-            {"p1": [x_ch2, 242.0], "p2": [x_ch2, k_y + 55.0], "layer": "SAFE_24VDC_YE_0.75"},
-            {"p1": [x_ch1, k_y - 5.0], "p2": [x_ch1, 106.0], "layer": "SAFE_24VDC_YE_0.75"},
-            {"p1": [x_ch1, 106.0], "p2": [k_x - 8.0, 106.0], "layer": "SAFE_24VDC_YE_0.75"},
-            {"p1": [k_x - 8.0, 106.0], "p2": [k_x - 8.0, 242.0], "layer": "SAFE_24VDC_YE_0.75"},
-            {"p1": [k_x - 8.0, 242.0], "p2": [x_ch1, 242.0], "layer": "SAFE_24VDC_YE_0.75"},
-            {"p1": [x_ch2, k_y - 5.0], "p2": [x_ch2, 98.0], "layer": "SAFE_24VDC_YE_0.75"},
-            {"p1": [x_ch2, 98.0], "p2": [k_x + 68.0, 98.0], "layer": "SAFE_24VDC_YE_0.75"},
-            {"p1": [k_x + 68.0, 98.0], "p2": [k_x + 68.0, 242.0], "layer": "SAFE_24VDC_YE_0.75"},
-            {"p1": [k_x + 68.0, 242.0], "p2": [x_ch2, 242.0], "layer": "SAFE_24VDC_YE_0.75"},
-            # 0VDC return from A2 + Safe 24VDC Enable Output from 14 + Feedback Loop Y1-Y2
-            {"p1": [x_a1, k_y - 5.0], "p2": [x_a1, 86.0], "layer": "CTRL_0VDC_BUWH_0.75"},
-            {"p1": [x_en, k_y - 5.0], "p2": [x_en, 86.0], "layer": "SAFE_24VDC_YE_0.75"},
-            {"p1": [k_x + 61.0, k_y + 34.0], "p2": [k_x + 65.0, k_y + 34.0], "layer": "SAFE_24VDC_YE_0.75"},
-            {"p1": [k_x + 65.0, k_y + 34.0], "p2": [k_x + 65.0, k_y + 18.0], "layer": "SAFE_24VDC_YE_0.75"},
-            {"p1": [k_x + 65.0, k_y + 18.0], "p2": [k_x + 61.0, k_y + 18.0], "layer": "SAFE_24VDC_YE_0.75"},
-        ])
-        arrows.extend([
-            {"kind": "destination", "point": [x_a1, 250.0], "sigcode": "BUS_24VDC_PELV", "wireno": "+24VDC"},
-            {"kind": "destination", "point": [x_en, 250.0], "sigcode": "BUS_24VDC_PELV", "wireno": "+24VDC"},
-            {"kind": "destination", "point": [x_a1, 86.0], "sigcode": "BUS_0VDC_PELV", "wireno": "0VDC"},
-            {"kind": "source", "point": [x_en, 86.0], "sigcode": "SAFE_24VDC_EN", "wireno": "+24V_SAFE"},
-        ])
-        sym_lisps.extend([
-            _build_symbol_lisp("VPB12", [x_ch1, 212.0], {"TAG1": s_tag, "MFG": "SIEMENS", "CAT": "3SU1150-1HB20-1CG0", "LOC": "+DOOR", "INST": inst, "DESC1": "E-STOP 2CH NC"}, poles=2, pole_spacing=14.0),
-            _build_symbol_lisp("VK1_SAFE", [k_x, k_y], {"TAG1": k_tag, "MFG": "SIEMENS", "CAT": "3SK1111-1AB30", "LOC": "+MAIN_PNL", "INST": inst, "DESC1": "SAFETY RELAY 3SK1"}),
-        ])
-    else:
-        raise ValueError(f"Unsupported circuit_type '{ctype}'. Choose from: BUS_3PH_N_PE, DOL_3P, VFD_3P, PSU_24VDC_PELV, STAR_DELTA_3P, SAFETY_3SK1_2CH.")
-
-    # Draw smart wires + dots + arrows FIRST, then insert & auto-trim multi-pole symbols SECOND!
-    wire_res = tool_acade_draw_smart_wires_and_arrows({"wires": wires, "dots": dots, "arrows": arrows, "auto_save": False})
-    sym_res = _run_acade_lisp_checked(" ".join(sym_lisps), ["c:wd_insym2", "c:wd_modattrval"], auto_save=auto_save, timeout_sec=45.0)
-    pending = _pending_parents(child_tags, state, args.get("mdb_path"))
+    drawing = _expand_circuit(args, x0)
+    lisp = _circuit_lisp(drawing)
+    result = {"circuit_type": ctype, "circuit": drawing["circuit"], **layout_note}
+    if args.get("dry_run"):
+        return {**result, "dry_run": True, "origin_x": x0, **drawing}
+    draw_res = _run_acade_lisp_checked(lisp, WIRE_FUNCTIONS, auto_save=bool(args.get("auto_save", True)), timeout_sec=60.0)
+    warnings = list(drawing["warnings"])
+    pending = _pending_parents(drawing["child_tags"], state, args.get("mdb_path"))
     if pending:
         warnings.append(f"Child contacts {pending} have no parent coil yet: insert the coil (e.g. PLC DO row with VCR1) or Gatekeeper will report orphaned_child_contacts.")
-    return {"circuit_type": ctype, **layout_note, "wires_drawn": len(wires), "symbols_groups": len(sym_lisps),
-            "pending_parents": pending, "warnings": warnings, "wire_res": wire_res, "sym_res": sym_res}
+    return {**result, "wires_drawn": len(drawing["wires"]), "wire_layers": sorted({w["layer"] for w in drawing["wires"]}),
+            "symbols_groups": len(drawing["symbols"]), "pending_parents": pending, "warnings": warnings, "draw_res": draw_res}
 
+
+# ---- Project checks and edits. Tools that write only preview by default (dry_run=true).
+
+def _project_files(args: dict[str, Any]) -> tuple[Path, list[Path]]:
+    """(.wdp, its sheets) from wdp_path, from project_dir, or from the active ACADE project."""
+    if args.get("wdp_path"):
+        wdp = Path(args["wdp_path"]).resolve()
+    elif args.get("project_dir"):
+        found = sorted(Path(args["project_dir"]).resolve().glob("*.wdp"))
+        if len(found) != 1:
+            raise ValueError(f"{args['project_dir']} must contain exactly one .wdp (found {len(found)}); pass wdp_path.")
+        wdp = found[0]
+    else:
+        if not pipe_available(PIPE_NAME, wait_ms=500):
+            raise RuntimeError("AutoCAD is not running: pass project_dir or wdp_path.")
+        active = _active_project_state()["active_wdp"]
+        if not active:
+            raise RuntimeError("ACADE has no active project: pass project_dir or wdp_path.")
+        wdp = Path(active)
+    if wdp.suffix.lower() != ".wdp" or not wdp.exists():
+        raise FileNotFoundError(f"Project file not found: {wdp}")
+    return wdp, _wdp_sheet_paths(wdp)
+
+
+def _project_mdb(args: dict[str, Any], wdp: Path) -> Path:
+    mdb = Path(args["mdb_path"]).resolve() if args.get("mdb_path") else acade_db.database_path(wdp, os.environ.get("APPDATA", ""))
+    if mdb is None or not mdb.exists():
+        raise FileNotFoundError(f"No project database for {wdp.name}: open the project in ACADE and run acade_run_reports_and_retag.")
+    return mdb
+
+
+def tool_acade_query_project(args: dict[str, Any]) -> dict[str, Any]:
+    """Read-only lookup in the project database, with a warning if it is older than the drawings."""
+    what = str(args["what"])
+    if what not in acade_db.SEARCHES:
+        raise ValueError(f"what must be one of: {', '.join(acade_db.SEARCHES)}")
+    wdp, sheets = _project_files(args)
+    mdb = _project_mdb(args, wdp)
+    drawings = acade_db.table(mdb, "drawings")
+    names = {d["DWGIX"]: Path(d["DWGNAME"]).name for d in drawings}
+    rows = acade_db.table(mdb, what)
+    if what == "cables":
+        rows = [r for r in rows if r["CBL"]]
+    find = str(args.get("find") or "").strip().upper()
+    if find:
+        rows = [r for r in rows if any(find in v.upper() for v in r.values())]
+    for r in rows:
+        if "DWGIX" in r:
+            r["DRAWING"] = names.get(r["DWGIX"], "?")
+    limit = max(1, min(int(args.get("limit", 100)), 500))
+    return {"project": wdp.as_posix(), "what": what, "total": len(rows), "rows": rows[:limit],
+            "stale": acade_db.stale_drawings(drawings, sheets)}
+
+
+def tool_acade_drawing_properties(args: dict[str, Any]) -> dict[str, Any]:
+    """Compare WD_M on every sheet with the standard. Read-only: ACADE documents no function that writes WD_M."""
+    wdp, sheets = _project_files(args)
+    std, cfg = acade_standard.load_project(wdp.parent, STANDARD)
+    mdb = _project_mdb(args, wdp)
+    drawings = acade_db.table(mdb, "drawings")
+    stale = acade_db.stale_drawings(drawings, sheets, wires=False)
+    issues = acade_db.drawing_property_issues(std, drawings, acade_db.table(mdb, "drawing_properties"))
+    res: dict[str, Any] = {
+        "project": wdp.as_posix(),
+        "project_standard": "configured" if cfg else "legacy",
+        "matches": not issues and not stale,
+        "differences": issues,
+        "stale": stale,
+    }
+    if issues:
+        res["manual_steps"] = [
+            "Back up the listed sheets.",
+            "In Project Manager, right-click each sheet, then Properties > Drawing Properties, and enter the expected values.",
+            "Changing the sheet number or the tag or wire number format can change numbers that are already in use: ask the user first.",
+            "Save, run acade_run_reports_and_retag and run this check again.",
+        ]
+    return res
+
+
+def tool_acade_project_standard(args: dict[str, Any]) -> dict[str, Any]:
+    """Check the standard a project is locked to, or lock it to the installed version (preview by default, with a backup)."""
+    action = str(args.get("action", "check"))
+    if action not in ("check", "lock"):
+        raise ValueError("action must be check or lock")
+    wdp, sheets = _project_files(args)
+    path = wdp.parent / acade_standard.PROJECT_FILE
+    installed = f"{STANDARD['standard_id']} {STANDARD['version']}"
+    old = acade_standard._read_json(path) if path.exists() else None
+    if old is not None and old.get("standard_id") != STANDARD["standard_id"]:
+        raise ValueError(f"The project uses standard {old.get('standard_id')}, not {STANDARD['standard_id']}; it cannot be moved by this tool.")
+    if old is not None:
+        new = {**old, "standard_version": STANDARD["version"]}
+    else:
+        code = str(args.get("project_code") or "").strip()
+        new = acade_standard.project_config(STANDARD, code) if code else None
+
+    issues: list[str] = []
+    if new is None:
+        issues.append("Legacy project (no acade_project.json). Locking it needs project_code from the user.")
+    else:
+        with tempfile.TemporaryDirectory() as tmp:  # validate the new file exactly as the loader will
+            (Path(tmp) / acade_standard.PROJECT_FILE).write_text(json.dumps(new), encoding="utf-8")
+            try:
+                std, cfg = acade_standard.load_project(Path(tmp), STANDARD)
+                lines = wdp.read_text(encoding="utf-8", errors="replace").splitlines()
+                issues += (acade_standard.wdp_errors(std, lines) + acade_standard.family_file_errors(std, wdp.parent)
+                           + acade_standard.sheet_errors(std, [p.name for p in sheets], cfg["project_code"]))
+            except acade_standard.StandardError as exc:
+                issues.append(str(exc))
+    res: dict[str, Any] = {
+        "project": wdp.as_posix(),
+        "installed": installed,
+        "locked_to": f"{old.get('standard_id')} {old.get('standard_version')}" if old else None,
+        "up_to_date": bool(old) and old == new and not issues,
+        "issues": issues,
+    }
+    if action == "check":
+        return res
+    if issues:
+        raise ValueError("Nothing was changed, the project does not match the standard: " + "; ".join(issues))
+    if old == new:
+        return {**res, "changed": False}
+    backup = path.with_name(f"{path.stem}.{old.get('standard_version')}.bak.json") if old else None
+    preview = {**res, "would_write": path.as_posix(), "new_content": new, "backup": backup.as_posix() if backup else None}
+    if args.get("dry_run", True):
+        return {**preview, "dry_run": True}
+    original = path.read_bytes() if old else None
+    if backup:
+        if backup.exists():
+            raise FileExistsError(f"Nothing was changed: {backup} already exists.")
+        backup.write_bytes(original)
+    try:
+        path.write_text(json.dumps(new, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        acade_standard.load_project(wdp.parent, STANDARD)
+    except Exception as exc:
+        if original is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_bytes(original)
+        raise RuntimeError(f"The new file was not accepted, so the old one was restored: {exc}") from exc
+    return {**res, "locked_to": installed, "up_to_date": True, "changed": True, "backup": backup.as_posix() if backup else None}
+
+
+def tool_acade_preflight(args: dict[str, Any]) -> dict[str, Any]:
+    """Read-only check before drawing: standard, sheets, lock files, database, active project and symbols."""
+    wdp, sheets = _project_files(args)
+    errors: list[str] = []
+    warnings: list[str] = []
+    standard = tool_acade_project_standard({"wdp_path": str(wdp)})
+    if standard["locked_to"] is None:
+        warnings += standard["issues"]
+    else:
+        errors += standard["issues"]
+        if not standard["up_to_date"] and not standard["issues"]:
+            errors.append(f"The project is locked to {standard['locked_to']}, installed is {standard['installed']}: preview the change with acade_project_standard.")
+    errors += [f"sheet is missing: {p}" for p in sheets if not p.exists()]
+    if not sheets:
+        errors.append("the project lists no sheets")
+    errors += [f"template is missing: {p}" for p in (TEMPLATE_DWT, TEMPLATE_PANEL_DWT) if not p.exists()]
+    try:
+        mdb = _project_mdb(args, wdp)
+        for msg in acade_db.stale_drawings(acade_db.table(mdb, "drawings"), sheets):
+            # ACADE marks the from/to list as old on every save: that must not block drawing the next sheet.
+            (warnings if acade_db.STALE_WIRES in msg else errors).append(f"database is out of date: {msg}")
+    except (FileNotFoundError, acade_db.DatabaseError) as exc:
+        mdb = None
+        errors.append(str(exc))
+
+    running = pipe_available(PIPE_NAME, wait_ms=500)
+    opened: list[str] = []
+    if running:
+        state = _active_project_state()
+        if not state["active_wdp"] or not _same_path(state["active_wdp"], wdp):
+            errors.append(f"the active project is {state['active_wdp'] or '(none)'}: switch with acade_active_project")
+        elif not state["drawing_in_project"]:
+            warnings.append(f"the active drawing {state['active_drawing'] or '(unsaved)'} is not in the project")
+        blocks = sorted({s["block"] for name in acade_circuits.available(SKILL_ROOT / "circuits")
+                         for s in acade_circuits.load(name, SKILL_ROOT / "circuits")["symbols"]})
+        blocks += ["vt0001", "VW01", "VW02", *{v for k, v in SECOND_POLE_BLOCK_MAP.items() if k in blocks}]
+        raw = _eval_in_acad_lisp(
+            '(progn (vl-load-com) (setq _r "") (vlax-for _d (vla-get-Documents (vlax-get-acad-object)) '
+            '(setq _r (strcat _r (vla-get-FullName _d) "\\n"))) '
+            '(setq _l (nth 1 (nth 4 (c:wd_proj_wdp_data)))) (strcat _r "|" (if (= (type _l) \'STR) _l "")))',
+            timeout_sec=30.0,
+        )
+        docs, _, libraries = raw.partition("|")  # ACADE returns the symbol folders with their real paths
+        opened = [d for d in docs.splitlines() if d.strip()]
+        folders = [Path(p.strip()) for p in libraries.split(";") if p.strip()]
+        missing = [b for b in blocks if not any((f / f"{b}.dwg").exists() for f in folders)]
+        if missing:
+            errors.append(f"symbols not found in {libraries or '(no library folder)'}: {', '.join(missing)}")
+    else:
+        warnings.append("AutoCAD is not running: the active project, open drawings and symbols were not checked")
+    for sheet in sheets:
+        if sheet.with_suffix(".dwl").exists() and not any(_same_path(sheet, d) for d in opened):
+            (errors if running else warnings).append(
+                f"{sheet.name} has a lock file but is not open in this AutoCAD: it may be open elsewhere (do not delete the .dwl)")
+    return {"ready": not errors, "project": wdp.as_posix(), "mdb": mdb.as_posix() if mdb else None,
+            "autocad_running": running, "errors": errors, "warnings": warnings}
+
+
+def _read_component(handle: str) -> dict[str, Any]:
+    """Block name, tag, kind (1 parent, 2 child) and attribute values of one Model Space block."""
+    if not re.fullmatch(r"[0-9A-Fa-f]{1,16}", handle):
+        raise ValueError(f"'{handle}' is not an AutoCAD handle")
+    raw = _eval_in_acad_lisp(
+        f'(progn (vl-load-com) {_lisp_acade_load()} (setq _e (handent "{handle}") _d (if _e (entget _e))) '
+        '(cond ((null _d) "ERR no object has this handle") '
+        '((or (/= "INSERT" (cdr (assoc 0 _d))) (/= "Model" (cdr (assoc 410 _d)))) "ERR this is not a block in Model Space") '
+        '(T (setq _t (c:ace_get_tag_attrval _e nil) _r (strcat (cdr (assoc 2 _d)) "\\n" (if _t (vl-princ-to-string (nth 2 _t)) "0") "\\n" '
+        '(if _t (vl-princ-to-string (car _t)) "")) _a (entnext _e)) '
+        '(while (and _a (= "ATTRIB" (cdr (assoc 0 (entget _a))))) (setq _r (strcat _r "\\n" (strcase (cdr (assoc 2 (entget _a)))) "=" '
+        '(cdr (assoc 1 (entget _a)))) _a (entnext _a))) _r)))'
+    )
+    lines = raw.split("\n")
+    if raw.startswith("ERR ") or len(lines) < 3:
+        raise ValueError(f"{handle}: {raw[4:] or 'could not be read'}")
+    attrs = dict(line.split("=", 1) for line in lines[3:] if "=" in line)
+    return {"handle": handle.upper(), "block": lines[0], "kind": lines[1], "tag": lines[2], "attributes": attrs}
+
+
+def tool_acade_edit_component(args: dict[str, Any]) -> dict[str, Any]:
+    """Change attributes of one component through ACADE, after checking its parent/child symbols and its part."""
+    changes = {str(k).upper(): str(v) for k, v in dict(args["attributes"]).items()}
+    comp = _read_component(str(args["handle"]).strip())
+    state = _active_project_state()
+    wdp, sheets = _project_files({"wdp_path": state["active_wdp"]} if state["active_wdp"] else args)
+    std, _cfg = acade_standard.load_project(wdp.parent, STANDARD)
+    mdb = _project_mdb(args, wdp)
+    drawings = acade_db.table(mdb, "drawings")
+    # The active sheet is read live below, so only the other sheets must be up to date in the database.
+    stale = acade_db.stale_drawings(
+        [d for d in drawings if not _same_path(d["DWGNAME"], state["active_drawing"] or "")],
+        [p for p in sheets if not _same_path(p, state["active_drawing"] or "")], wires=False)
+    if stale:
+        raise RuntimeError(f"Nothing was changed, the database is out of date ({REBUILD_HINT}): " + "; ".join(stale))
+
+    def bare(tag: str) -> str:
+        return tag.strip().upper().lstrip("-")
+
+    here = {d["DWGIX"] for d in drawings if state["active_drawing"] and _same_path(d["DWGNAME"], state["active_drawing"])}
+    other = [c for c in acade_db.table(mdb, "components") if c["DWGIX"] not in here]
+    sheet = _read_sheet_state()
+    tag = bare(comp["tag"])
+    on_sheet = [bare(t) for o in sheet.objects for t in (o.tag1, o.tag2) if t]
+    related = max(0, on_sheet.count(tag) - 1) + sum(bare(c["TAGNAME"]) == tag for c in other)
+    parents = {bare(o.tag1) for o in sheet.objects if o.tag1} | {bare(c["TAGNAME"]) for c in other if c["PAR1_CHLD2"] == "1"}
+    errors, warnings = _skill_module("design_checks").component_change_issues(
+        std, _skill_module("select_devices").load_catalog(), comp, changes, related, parents)
+    before = {k: comp["attributes"].get(k) for k in changes}
+    res: dict[str, Any] = {"handle": comp["handle"], "tag": comp["tag"], "block": comp["block"], "related_symbols": related,
+                           "before": before, "after": changes, "warnings": warnings}
+    if errors:
+        raise ValueError(f"{comp['tag']} was not changed: " + "; ".join(errors))
+    if all(before[k] == v for k, v in changes.items()):
+        return {**res, "changed": False}
+    if args.get("dry_run", True):
+        return {**res, "dry_run": True}
+    steps = []
+    for key, value in changes.items():
+        k, new, old = _lisp_str(key), _lisp_str(value), _lisp_str(str(before[key]))
+        steps.append(
+            f'(if (/= (c:wd_getattrval _e {k}) {old}) (_agy_fail (strcat {k} " changed after the check"))) '
+            f'(if (or (/= 1 (c:wd_modattrval _e {k} {new} nil)) (/= (c:wd_getattrval _e {k}) {new})) '
+            f'(_agy_fail (strcat "ACADE did not accept " {k})))'
+        )
+    _run_acade_lisp_checked(
+        f'(setq _e (handent "{comp["handle"]}")) {" ".join(steps)} (entupd _e)',
+        ["c:wd_getattrval", "c:wd_modattrval"], auto_save=bool(args.get("auto_save", True)),
+    )
+    warnings.append(WIRES_CHANGED)
+    return {**res, "changed": True}
+
+
+def _read_wire_types() -> list[dict[str, Any]]:
+    """Wire layers of the active drawing: stored colour and size, number of wires, and differences."""
+    raw = _eval_in_acad_lisp(
+        f'(progn {LISP_HELPERS} (setq _r "" _l (tblnext "LAYER" T)) (while _l (setq _n (cdr (assoc 2 _l))) '
+        f'(if (wcmatch (strcase _n) "{WIRE_LAYER_FILTER}") (progn (setq _v (_agy_wtget _n) '
+        '_s (ssget "_X" (list (cons 0 "LINE") (cons 410 "Model") (cons 8 _n)))) '
+        '(setq _r (strcat _r _n "|" (if (car _v) (car _v) "") "|" (if (cadr _v) (cadr _v) "") "|" '
+        '(itoa (if _s (sslength _s) 0)) "\\n")))) (setq _l (tblnext "LAYER"))) _r)'
+    )
+    allowed = set(acade_standard.wire_layers(STANDARD))
+    out: list[dict[str, Any]] = []
+    for line in raw.splitlines():
+        parts = line.split("|")
+        if len(parts) != 4:
+            continue
+        layer, colour, size, count = parts
+        named = acade_standard.wire_type(layer)
+        stored = (colour, size)
+        status = ("not in the standard" if layer not in allowed else "ok" if stored == named
+                  else "no data" if stored == ("", "") else "different data")
+        out.append({"layer": layer, "colour": colour, "size": size, "wires": int(count), "status": status})
+    return out
+
+
+def tool_acade_manage_wire_types(args: dict[str, Any]) -> dict[str, Any]:
+    """List wire types, fill in missing colour and size, or move wires to another size of the same conductor."""
+    action = str(args.get("action", "list"))
+    dry_run = bool(args.get("dry_run", True))
+    auto_save = bool(args.get("auto_save", True))
+    if action not in ("list", "fill", "move"):
+        raise ValueError("action must be list, fill or move")
+    if action in ("list", "fill"):
+        types = _read_wire_types()
+        missing = [t["layer"] for t in types if t["status"] == "no data"]
+        res: dict[str, Any] = {"wire_types": types, "missing_data": missing,
+                               "problems": [t for t in types if t["status"] in ("different data", "not in the standard") and t["wires"]]}
+        if action == "list":
+            return res
+        if dry_run or not missing:
+            return {**res, "dry_run": dry_run, "would_fill": missing}
+        current = '(setq _cl (getvar "CLAYER")) '
+        body = current + " ".join(_set_layer_lisp(layer) for layer in missing) + '(setvar "CLAYER" _cl)'
+        _run_acade_lisp_checked(body, WIRE_FUNCTIONS, auto_save=auto_save)
+        return {**res, "filled": missing}
+
+    source, target = str(args.get("from_layer") or ""), str(args.get("to_layer") or "")
+    numbers = [str(n) for n in args.get("wire_numbers") or []]
+    if not numbers or not str(args.get("size_source") or "").strip():
+        raise ValueError("move needs wire_numbers and size_source (the calculation that confirms the new size)")
+    if target not in acade_standard.wire_layers(STANDARD):
+        raise ValueError(f"to_layer '{target}' is not a wire layer of the standard")
+    if source == target or acade_standard.wire_type(source) is None or source.rsplit("_", 1)[0] != target.rsplit("_", 1)[0]:
+        raise ValueError("move only changes the size: from_layer and to_layer must be the same conductor and colour")
+    wanted = " ".join(_lisp_str(n) for n in numbers)
+    collect = (
+        f'(setq _ms nil _s (ssget "_X" (list (cons 0 "LINE") (cons 410 "Model") (cons 8 {_lisp_str(source)}))) _i 0) '
+        '(repeat (if _s (sslength _s) 0) (setq _w (ssname _s _i) _g (car (c:ace_get_wnum _w)) _i (1+ _i)) '
+        f'(if (member _g (list {wanted})) (setq _ms (cons (list _w _g) _ms)))) '
+    )
+    raw = _eval_in_acad_lisp(
+        f'(progn (vl-load-com) {_lisp_acade_load()} {collect} (setq _r "") '
+        '(foreach _m _ms (setq _r (strcat _r (cdr (assoc 5 (entget (car _m)))) "|" (cadr _m) "\\n"))) _r)',
+        timeout_sec=60.0,
+    )
+    wires = [dict(zip(("handle", "wire_number"), line.split("|", 1))) for line in raw.splitlines() if "|" in line]
+    absent = sorted(set(numbers) - {w["wire_number"] for w in wires})
+    if absent:
+        raise ValueError(f"Nothing was changed: no wire on {source} has number {', '.join(absent)}")
+    res = {"from_layer": source, "to_layer": target, "size_source": args["size_source"], "wires": wires}
+    if dry_run:
+        return {**res, "dry_run": True}
+    body = (
+        f'(setq _cl (getvar "CLAYER")) {_set_layer_lisp(target)} (setvar "CLAYER" _cl) {collect} '
+        f'(if (/= (length _ms) {len(wires)}) (_agy_fail "the wires changed after the check")) '
+        f'(foreach _m _ms (setq _d (entget (car _m))) (if (null (entmod (subst (cons 8 {_lisp_str(target)}) (assoc 8 _d) _d))) '
+        '(_agy_fail "a wire could not be moved"))) '
+        f'(foreach _m _ms (if (or (/= (cdr (assoc 8 (entget (car _m)))) {_lisp_str(target)}) '
+        '(/= (car (c:ace_get_wnum (car _m))) (cadr _m))) (_agy_fail "a wire lost its layer or number")))'
+    )
+    _run_acade_lisp_checked(body, WIRE_FUNCTIONS + ["c:ace_get_wnum"], auto_save=auto_save, timeout_sec=60.0)
+    return {**res, "moved": len(wires), "warnings": [
+        "Other parts of these networks can still have another size, for example behind a terminal.",
+        WIRES_CHANGED]}
+
+
+def tool_acade_sync_signals(args: dict[str, Any]) -> dict[str, Any]:
+    """Find signal arrows without a partner and update numbers and cross-references of the unambiguous ones."""
+    state = _active_project_state()
+    if not state["active_wdp"] or not state["drawing_in_project"]:
+        raise RuntimeError("Open a sheet of the active project first.")
+    wdp, sheets = _project_files({"wdp_path": state["active_wdp"]})
+    mdb = _project_mdb(args, wdp)
+    drawings = acade_db.table(mdb, "drawings")
+    stale = acade_db.stale_drawings(drawings, sheets, wires=False)
+    if stale:
+        raise RuntimeError(f"Nothing was changed, the database is out of date ({REBUILD_HINT}): " + "; ".join(stale))
+    here = {d["DWGIX"] for d in drawings if _same_path(d["DWGNAME"], state["active_drawing"])}
+    read = (
+        f'(progn (vl-load-com) {_lisp_acade_load()} (setq _r "" _i 0 '
+        '_s (ssget "_X" (list (cons 0 "INSERT") (cons 410 "Model") (cons 2 "HA?S*,HA?D*")))) '
+        '(repeat (if _s (sslength _s) 0) (setq _a (ssname _s _i) _i (1+ _i)) '
+        '(setq _r (strcat _r (cdr (assoc 5 (entget _a))) "|" (strcase (substr (cdr (assoc 2 (entget _a))) 4 1)) '
+        '(apply (function strcat) (mapcar (function (lambda (k) (strcat "|" (cond ((c:wd_getattrval _a k)) (T ""))))) '
+        '(list "SIGCODE" "WIRENO" "XREF"))) "\\n"))) _r)'
+    )
+
+    def arrows() -> list[dict[str, str]]:
+        keys = ("HDL", "TYP", "SIGCODE", "WIRENO", "XREF")
+        return [dict(zip(keys, ln.split("|"))) for ln in _eval_in_acad_lisp(read).splitlines() if ln.count("|") == 4]
+
+    before = arrows()
+    others = [s for s in acade_db.table(mdb, "signals") if s["DWGIX"] not in here]
+    clear, issues = acade_db.signal_pairs(before, others)
+    handles = [a["HDL"] for a in before if a["SIGCODE"] in clear]
+    res: dict[str, Any] = {"sheet": state["active_drawing"], "arrows": before, "clear_codes": sorted(clear), "issues": issues}
+    if args.get("dry_run", True):
+        return {**res, "dry_run": True, "would_update": handles}
+    if not handles:
+        return {**res, "updated": 0}
+    checks = " ".join(
+        f'(if (/= (c:wd_getattrval (handent "{a["HDL"]}") "WIRENO") {_lisp_str(clear[a["SIGCODE"]])}) '
+        f'(_agy_fail {_lisp_str("signal " + a["SIGCODE"] + " did not get wire number " + clear[a["SIGCODE"]])}))'
+        for a in before if a["TYP"] == "D" and a["SIGCODE"] in clear
+    )
+    _run_acade_lisp_checked(
+        f'(c:ace_sig_update (list 1 1 1 0 (list {" ".join(f"(handent {chr(34)}{h}{chr(34)})" for h in handles)}) nil)) {checks}',
+        ["c:ace_sig_update", "c:wd_getattrval"], auto_save=bool(args.get("auto_save", True)), timeout_sec=90.0,
+    )
+    return {**res, "arrows": arrows(), "updated": len(handles),
+            "warnings": [WIRES_CHANGED,
+                         "Run this on every sheet that has arrows of these signals."]}
+
+
+PROJECT_EDIT_TOOLS = {"acade_edit_component", "acade_manage_wire_types", "acade_sync_signals"}
 
 PLAN_TOOLS = (
     "autocad_open_or_new",
@@ -1992,6 +2191,38 @@ def _tool_schema(name: str) -> dict[str, Any]:
     return next((t["inputSchema"] for t in TOOLS if t["name"] == name), {})
 
 
+def _preview_step(tool: str, args: dict[str, Any]) -> tuple[list[str], dict[str, Any]]:
+    """(errors, what this step will draw). Uses the same code as the drawing itself and never calls AutoCAD."""
+    try:
+        if tool == "acade_insert_verified_circuit":
+            resolved, errors = _resolve_circuit_args(args)
+            if errors:
+                return errors, {}
+            ctype, origin = str(resolved["circuit_type"]).strip().upper(), resolved.get("origin_x")
+            # Only the open sheet can decide an automatic position; the preview then uses a position that always fits.
+            auto = ctype in acade_layout.MACRO_EXTENTS and origin in (None, "", "auto")
+            drawing = _expand_circuit(resolved, 100.0 if auto or origin in (None, "") else float(origin))
+            _circuit_lisp(drawing)  # checks the safe zone, title block, parent/child and wire layers
+            note = {"position": "chosen when drawn: x values below are examples (origin_x=100), everything else is exact"}
+            return [], {**drawing, **(note if auto else {})}
+        if tool == "acade_insert_schematic_symbol":
+            errors = _symbol_errors(args)
+            attrs = dict(args.get("attributes") or {})
+            return errors, {} if errors else {"symbols": [{
+                "block": args["block_name"], "point": args["point"], "attributes": attrs,
+                "poles": int(args.get("poles", 1)), "pole_spacing": float(args.get("pole_spacing", 10.0))}]}
+        if tool == "acade_draw_smart_wires_and_arrows":
+            _wires_lisp(args)
+            drawing = {"wires": _split_wires_at_dots(args.get("wires") or [], args.get("dots") or []),
+                       "dots": args.get("dots") or [], "arrows": args.get("arrows") or []}
+            notes = _wire_layer_warnings([str(w["layer"]) for w in drawing["wires"]])
+            return [], {**drawing, "warnings": notes}
+    except (ValueError, KeyError, TypeError, IndexError) as exc:
+        return [f"{type(exc).__name__}: {exc}" if isinstance(exc, (KeyError, TypeError, IndexError)) else str(exc)], {}
+    # These steps depend on files, the database or the open sheet, so only their inputs can be shown.
+    return [], {"inputs": args}
+
+
 def _validate_plan(steps: Any) -> list[str]:
     """Check the whole plan before anything is drawn: tool names, required args, enums, duplicate parent tags, motor protection."""
     errors: list[str] = []
@@ -2015,16 +2246,16 @@ def _validate_plan(steps: Any) -> list[str]:
         for key, spec in (schema.get("properties") or {}).items():
             if key in a and "enum" in spec and a[key] not in spec["enum"]:
                 errors.append(f"step {i} ({tool}): {key}={a[key]!r} not in {spec['enum']}")
-        if tool == "acade_insert_verified_circuit":
-            ctype = str(a.get("circuit_type", "")).upper()
-            errors.extend(f"step {i} ({ctype}): {msg}" for msg in _resolve_circuit_args(a)[1])
-            tags = [str(a[k]) for k in PLAN_PARENT_TAG_ARGS if a.get(k)]
-        elif tool == "acade_insert_schematic_symbol":
-            tags = [str((a.get("attributes") or {}).get("TAG1", ""))] if (a.get("attributes") or {}).get("TAG1") else []
-        else:
-            if tool == "acade_build_plc_from_csv" and a.get("csv_path"):
-                errors.extend(f"step {i} ({tool}): {msg}" for msg in _plc_errors(a))
-            tags = []
+        if a.get("dry_run"):
+            errors.append(f"step {i} ({tool}): set dry_run on the plan, not on a step")
+        if tool == "acade_build_plc_from_csv" and a.get("csv_path"):
+            errors.extend(f"step {i} ({tool}): {msg}" for msg in _plc_errors(a))
+        step_errors, preview = _preview_step(tool, a)
+        errors.extend(f"step {i} ({a.get('circuit_type') or tool}): {msg}" for msg in step_errors)
+        # With the drawing known, tags that come from a circuit's defaults are compared too.
+        symbols = preview.get("symbols") or []
+        tags = {str(s["attributes"]["TAG1"]) for s in symbols if s["attributes"].get("TAG1")}
+        tags |= {str(a[k]) for k in PLAN_PARENT_TAG_ARGS if a.get(k)}
         for t in tags:
             if t in tag_owner and tag_owner[t] != i:
                 errors.append(f"step {i}: parent tag {t} already used by step {tag_owner[t]}")
@@ -2083,7 +2314,9 @@ def tool_acade_execute_plan(args: dict[str, Any]) -> dict[str, Any]:
     if errors:
         return {"ok": False, "phase": "validate", "errors": errors}
     if args.get("dry_run"):
-        return {"ok": True, "phase": "validate", "steps": len(steps)}
+        return {"ok": True, "phase": "validate", "steps": len(steps),
+                "preview": [{"step": i, "tool": st["tool"], **_preview_step(st["tool"], st.get("args") or {})[1]}
+                            for i, st in enumerate(steps)]}
 
     results: list[dict[str, Any]] = []
     mark_set = False
@@ -2099,12 +2332,17 @@ def tool_acade_execute_plan(args: dict[str, Any]) -> dict[str, Any]:
                 dirty = False
                 # Saved work must not be undone later, and the next tool may switch to another drawing.
                 mark_set = False
+            if tool in PLAN_SAVE_BEFORE:
+                mark_set = False
+            if tool == "acade_run_reports_and_retag" and not args.get("allow_outside_project"):
+                _require_drawing_in_project()
             if tool in PLAN_DRAWING_TOOLS and not mark_set:
                 if not args.get("allow_outside_project"):
                     _require_drawing_in_project()
                 marks_before = _plan_set_mark()
                 mark_set = True
-            if "auto_save" in (_tool_schema(tool).get("properties") or {}):
+            # acade_run_reports_and_retag saves by itself: its database must be rebuilt after the last save.
+            if tool in PLAN_DRAWING_TOOLS and "auto_save" in (_tool_schema(tool).get("properties") or {}):
                 a["auto_save"] = False
             out = HANDLERS[tool](a)
             if tool == "autocad_open_or_new":
@@ -2157,6 +2395,12 @@ def tool_acade_electrical_audit(args: dict[str, Any]) -> dict[str, Any]:
     return json.loads(proc.stdout.strip())
 
 
+PROJECT_ARGS = {
+    "project_dir": {"type": "string", "description": "Folder with exactly one .wdp. Omit to use the active ACADE project."},
+    "wdp_path": {"type": "string", "description": "Full path of the .wdp, instead of project_dir."},
+}
+MDB_ARG = {"type": "string", "description": "Project database. Omit to use the one ACADE named after the .wdp."}
+
 TOOLS = [
     {
         "name": "autocad_status",
@@ -2173,7 +2417,7 @@ TOOLS = [
     },
     {
         "name": "autocad_run_command",
-        "description": "Execute an AutoCAD command or AutoLISP expression in-process via Named Pipe and auto-save if titled.",
+        "description": "Execute an AutoCAD command or AutoLISP expression in-process via Named Pipe and auto-save if titled. In the electrical profile only ZOOM E, REGEN, REGENALL, QSAVE and AEREBUILDDB are allowed, without auto-save.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2301,7 +2545,7 @@ TOOLS = [
     },
     {
         "name": "acade_insert_verified_circuit",
-        "description": "Insert a pre-engineered, DRC-clean industrial circuit macro: BUS_3PH_N_PE, DOL_3P, VFD_3P, PSU_24VDC_PELV or SAFETY_3SK1_2CH (STAR_DELTA_3P is locked). Nothing is assumed: BUS/DOL/VFD/PSU need panel_wire_mm2 + panel_wire_source and can only draw 2.5 mm2. BUS also needs upstream_protection_a + terminal_cat; PSU needs psu_cat; DOL and VFD need motor_cat, terminal_cat, motor_cable_mm2 and motor_cable_length_m; VFD also needs vfd_cat, mpcb_cat and datasheet input data. Ask the user for missing values; never make them up.",
+        "description": "Insert a pre-engineered, DRC-clean industrial circuit macro: BUS_3PH_N_PE, DOL_3P, VFD_3P, PSU_24VDC_PELV or SAFETY_3SK1_2CH (STAR_DELTA_3P is locked). Nothing is assumed: BUS/DOL/VFD/PSU need panel_wire_mm2 (2.5, 4, 6, 10 or 16, as calculated) + panel_wire_source. Each conductor is drawn on the wire type of its size; DOL/VFD wires below the terminals use motor_cable_mm2. dry_run returns exactly what would be drawn. Circuits come from versioned files (circuits/*.json). BUS also needs upstream_protection_a + terminal_cat; PSU needs psu_cat; DOL and VFD need motor_cat, terminal_cat, motor_cable_mm2 and motor_cable_length_m; VFD also needs vfd_cat, mpcb_cat and datasheet input data. Ask the user for missing values; never make them up.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2312,10 +2556,10 @@ TOOLS = [
                 "mpcb_cat": {"type": "string", "description": "DOL_3P: 3-pole MPCB whose IR_RANGE_A contains motor In. VFD_3P (required): 3-pole input protection within the VFD datasheet limits."},
                 "vfd_cat": {"type": "string", "description": "VFD_3P (required)."},
                 "psu_cat": {"type": "string", "description": "PSU_24VDC_PELV (required)."},
-                "panel_wire_mm2": {"type": "number", "description": "Calculated panel conductor size. Required for BUS/DOL/VFD/PSU; only 2.5 can be drawn."},
+                "panel_wire_mm2": {"type": "number", "description": "Calculated panel conductor size: 2.5, 4, 6, 10 or 16 (N and PE get the same size). Required for BUS/DOL/VFD/PSU."},
                 "panel_wire_source": {"type": "string", "description": "Calculation or document that confirms panel_wire_mm2."},
                 "upstream_protection_a": {"type": "number", "description": "BUS_3PH_N_PE: rating of the device protecting the bus."},
-                "motor_cable_mm2": {"type": "number", "description": "DOL_3P/VFD_3P: calculated motor cable size; only 2.5 can be drawn."},
+                "motor_cable_mm2": {"type": "number", "description": "DOL_3P/VFD_3P: calculated motor cable size: 2.5, 4, 6, 10 or 16."},
                 "motor_cable_length_m": {"type": "number", "description": "DOL_3P/VFD_3P: cable length for the voltage-drop check."},
                 "k_corr": {"type": "number", "description": "Cable correction factor for the rough size check; values above 0.8 are treated as 0.8."},
                 "vfd_input_a": {"type": "number", "description": "VFD_3P: rated input current from the VFD datasheet."},
@@ -2342,6 +2586,7 @@ TOOLS = [
                 "phase": {"type": "string", "enum": ["L1", "L2", "L3"]},
                 "inst": {"type": "string"},
                 "desc1": {"type": "string"},
+                "dry_run": {"type": "boolean", "default": False, "description": "Return the wires, parts, tags and positions without drawing."},
                 "auto_save": {"type": "boolean", "default": True},
             },
             "required": ["circuit_type"],
@@ -2349,7 +2594,7 @@ TOOLS = [
     },
     {
         "name": "acade_draw_smart_wires_and_arrows",
-        "description": "Register wire layers on WD_M, draw orthogonal wires, place WDDOT at tees, and insert paired Source/Destination Signal Arrows (SIGCODE).",
+        "description": "Draw orthogonal wires on real ACADE wire types (colour and size come from the layer name, for example PWR_L1_BN_4; missing types are created), place WDDOT at tees, and insert Source/Destination signal arrows (SIGCODE). Refuses anything outside the frame or in the title block.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2396,10 +2641,11 @@ TOOLS = [
     },
     {
         "name": "acade_run_reports_and_retag",
-        "description": "Run project-wide equipotential wire numbering (%S%N), AEREBUILDDB, and deterministic Title Block + WD_M.SHEET sync across the given sheets. Component tags are kept unless retag_components=true.",
+        "description": "Number every wire network through ACADE (%S%N; signal arrows give fixed numbers; existing numbers are kept), update title blocks and WD_M.SHEET, save, then rebuild the database and the from/to list. Uses the given sheets, or the active sheet if none are given. Component tags are kept unless retag_components=true. Do not save any sheet afterwards.",
         "inputSchema": {
             "type": "object",
             "properties": {
+                "replace_unlinked_numbers": {"type": "boolean", "default": False, "description": "Delete wire numbers that are not linked to any wire (from older versions of this tool) and number those wires again. Printed numbers can change: only after the user agrees."},
                 "retag_components": {"type": "boolean", "default": False, "description": "Let ACADE rename every component without a fixed tag on the active sheet (for example -K7 to -02KF1). This separates child contacts from their coils. Only when the user asked for automatic tags."},
                 "sheet_paths": {"type": "array", "items": {"type": "string"}},
                 "wdp_path": {"type": "string"},
@@ -2437,7 +2683,7 @@ TOOLS = [
     },
     {
         "name": "acade_execute_plan",
-        "description": "Run many drawing steps in ONE call. The whole plan is validated first (allowed tools, required args, enums, duplicate parent tags, MPCB vs motor In, locked macros); nothing is drawn if any step is invalid. Steps run with auto_save off, one save per sheet (before switching sheet / retag / audit and at the end); on failure the current sheet is rolled back to its UNDO mark. Returns compact per-step results plus aggregated warnings and pending_parents. Use dry_run to validate only.",
+        "description": "Run many drawing steps in ONE call. The whole plan is validated first (allowed tools, required args, enums, duplicate parent tags, parts, wire sizes, symbols, drawing limits, locked macros); nothing is drawn if any step is invalid. Steps run with auto_save off, one save per sheet (before switching sheet / retag / audit and at the end); on failure the current sheet is rolled back to its UNDO mark. Returns compact per-step results plus aggregated warnings and pending_parents. dry_run returns a preview of every step: exact wires, parts, tags and positions (example x positions for circuits without origin_x), or the inputs of steps that depend on files or the open sheet.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2484,7 +2730,7 @@ TOOLS = [
     },
     {
         "name": "acade_electrical_audit",
-        "description": "Fail-closed Gatekeeper v3.3 audit on ACADE Project Scratch .mdb and every .dwg sheet listed in the .wdp (Netlist DRC, motor PE pins, PINLIST quota & dup pins, cross-sheet SIGCODE domain DRC, duplicate terminals, Title Block, Panel Layout). Fails if any sheet cannot be inspected.",
+        "description": "Fail-closed Gatekeeper v3.6 audit on ACADE Project Scratch .mdb and every .dwg sheet listed in the .wdp (Netlist DRC, motor PE pins, PINLIST quota & dup pins, cross-sheet SIGCODE domain DRC, duplicate terminals, wire type data, parts and symbols, out-of-date database, Title Block, Panel Layout). Fails if any sheet cannot be inspected or any query fails. engineer_review lists points an engineer must still confirm.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2492,6 +2738,87 @@ TOOLS = [
                 "project_dir": {"type": "string", "description": "Project folder containing the .wdp (or its 01_Drawings folder). Required."},
             },
             "required": ["mdb_path", "project_dir"],
+        },
+    },
+    {
+        "name": "acade_project_standard",
+        "description": "Check which version of the ACADE standard a project is locked to, or lock it to the installed version. action=lock only previews unless dry_run=false, backs up acade_project.json first, and refuses a project that does not match the standard. Show the preview to the user before applying it.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                **PROJECT_ARGS,
+                "action": {"type": "string", "enum": ["check", "lock"], "default": "check"},
+                "project_code": {"type": "string", "description": "Only to lock a legacy project (no acade_project.json). Ask the user."},
+                "dry_run": {"type": "boolean", "default": True},
+            },
+        },
+    },
+    {
+        "name": "acade_drawing_properties",
+        "description": "Read-only: compare WD_M (tag and wire formats, sheet number, X-zones, wire layers) on every sheet with the standard, using the project database. Returns manual steps for differences; it never changes WD_M.",
+        "inputSchema": {"type": "object", "properties": {**PROJECT_ARGS, "mdb_path": MDB_ARG}},
+    },
+    {
+        "name": "acade_preflight",
+        "description": "Read-only check to run before drawing: standard, sheets, templates, lock files, whether the database is out of date and, if AutoCAD is running, the active project and the circuit symbols. Draw only when ready=true.",
+        "inputSchema": {"type": "object", "properties": {**PROJECT_ARGS, "mdb_path": MDB_ARG}},
+    },
+    {
+        "name": "acade_query_project",
+        "description": "Read-only lookup in the project database. 'stale' lists the sheets that are newer than the database; their rows may be wrong.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                **PROJECT_ARGS,
+                "mdb_path": MDB_ARG,
+                "what": {"type": "string", "enum": list(acade_db.SEARCHES)},
+                "find": {"type": "string", "description": "Text to find in any column, for example a tag, wire number or part number."},
+                "limit": {"type": "integer", "default": 100, "description": "1-500"},
+            },
+            "required": ["what"],
+        },
+    },
+    {
+        "name": "acade_edit_component",
+        "description": "Change attributes (TAG, INST, LOC, MFG, CAT, DESC, RATING) of one component on the active sheet. Checks parent/child symbols, part and symbol, and shows before/after. Only previews unless dry_run=false; any failure is rolled back. Show the preview to the user before applying it.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "handle": {"type": "string", "description": "Component handle, for example HDL from acade_query_project without 'h='. It must be on the active sheet."},
+                "attributes": {"type": "object", "description": "New values, for example {\"DESC1\": \"PUMP 1\"}."},
+                "mdb_path": MDB_ARG,
+                "dry_run": {"type": "boolean", "default": True},
+                "auto_save": {"type": "boolean", "default": True},
+            },
+            "required": ["handle", "attributes"],
+        },
+    },
+    {
+        "name": "acade_manage_wire_types",
+        "description": "Wire types on the active sheet. list: stored colour and size, number of wires, problems. fill: store the missing colour and size from the layer name. move: move all wires with the given numbers from one size to another size of the same conductor. fill and move only preview unless dry_run=false; any failure is rolled back. Show the preview to the user before applying it.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["list", "fill", "move"], "default": "list"},
+                "from_layer": {"type": "string"},
+                "to_layer": {"type": "string"},
+                "wire_numbers": {"type": "array", "items": {"type": "string"}},
+                "size_source": {"type": "string", "description": "Calculation that confirms the new size. Ask the user; never make it up."},
+                "dry_run": {"type": "boolean", "default": True},
+                "auto_save": {"type": "boolean", "default": True},
+            },
+        },
+    },
+    {
+        "name": "acade_sync_signals",
+        "description": "Signal arrows on the active sheet: list arrows without a code, source or destination, and update wire numbers and cross-references of codes with exactly one numbered source. It never invents or changes a SIGCODE. Only previews unless dry_run=false; any failure is rolled back. Show the preview to the user before applying it.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "mdb_path": MDB_ARG,
+                "dry_run": {"type": "boolean", "default": True},
+                "auto_save": {"type": "boolean", "default": True},
+            },
         },
     },
 ]
@@ -2517,6 +2844,13 @@ HANDLERS = {
     "acade_select_devices": tool_acade_select_devices,
     "acade_sheet_state": tool_acade_sheet_state,
     "acade_electrical_audit": tool_acade_electrical_audit,
+    "acade_project_standard": tool_acade_project_standard,
+    "acade_drawing_properties": tool_acade_drawing_properties,
+    "acade_preflight": tool_acade_preflight,
+    "acade_query_project": tool_acade_query_project,
+    "acade_edit_component": tool_acade_edit_component,
+    "acade_manage_wire_types": tool_acade_manage_wire_types,
+    "acade_sync_signals": tool_acade_sync_signals,
 }
 
 
@@ -2531,7 +2865,7 @@ PROFILE_HIDDEN = {"electrical": {"autocad_draw_entities", "autocad_reload_file"}
 
 
 def _active_tools() -> list[dict[str, Any]]:
-    hidden = PROFILE_HIDDEN.get(os.environ.get("ACADE_MCP_PROFILE", "full").strip().lower(), set())
+    hidden = PROFILE_HIDDEN.get(_profile(), set())
     return [t for t in TOOLS if t["name"] not in hidden]
 
 
@@ -2587,7 +2921,7 @@ def main() -> None:
                 targs = params.get("arguments") or {}
                 if tname not in HANDLERS or tname not in {t["name"] for t in _active_tools()}:
                     raise ValueError(f"Unknown tool: {tname}")
-                if tname in PLAN_DRAWING_TOOLS or tname == "acade_run_reports_and_retag":  # acade_execute_plan makes this check itself, once per sheet
+                if tname in PLAN_DRAWING_TOOLS | PROJECT_EDIT_TOOLS or tname == "acade_run_reports_and_retag":  # acade_execute_plan makes this check itself, once per sheet
                     _require_drawing_in_project()
                 out = HANDLERS[tname](targs)
                 result = {"content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False)}], "isError": False}

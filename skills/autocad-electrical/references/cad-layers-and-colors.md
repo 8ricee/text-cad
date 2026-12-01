@@ -13,7 +13,7 @@ Quy chuẩn phân bổ **Layer**, **Thuộc tính Wire Type (`COLOR` + `SIZE`)**
 > - **Profile A (IEC 60445 — Mặc định Quốc tế / EU):** `L1 = BN (Brown)`, `L2 = BK (Black)`, `L3 = GY (Grey)`, `N = BU (Blue)`, `PE = GNYE`.
 > - **Profile B (TCVN — Dự án nội địa Việt Nam):** `L1 = RD (Red)`, `L2 = YE (Yellow)`, `L3 = BU (Blue)`, `N = BK (Black)` hoặc `BU`, `PE = GNYE`.
 >
-> **Mặc định của Skill = Profile A** (khai báo tại `SKILL.md §0 COLOR_PROFILE`). Các macro MCP vẽ `PWR_L1_BN_2.5`, `PWR_L2_BK_2.5`, `PWR_L3_GY_2.5`. Đổi sang Profile B phải đổi **đồng thời** tên Layer dây pha, màu `PNL_BUSBAR_L1..L3` và cột `COLOR` của Wire Type.
+> **Mặc định của Skill = Profile A** (khai báo tại `SKILL.md §0 COLOR_PROFILE`). Các macro MCP vẽ `PWR_L1_BN_<S>`, `PWR_L2_BK_<S>`, `PWR_L3_GY_<S>`, `PWR_N_BU_<S>`, `PWR_PE_GNYE_<S>`, với `<S>` là tiết diện đã tính: 2.5, 4, 6, 10 hoặc 16 (`§0 POWER_SIZES_MM2`). Bảng dưới ghi cỡ 2.5; các cỡ khác dùng cùng màu. Đến 16 mm² dây PE lấy bằng dây pha; lớn hơn chưa được hỗ trợ. Đổi sang Profile B phải đổi **đồng thời** tên Layer dây pha, màu `PNL_BUSBAR_L1..L3` và cột `COLOR` của Wire Type.
 >
 > **Màu xanh (`BU`/`LBU`, Light Blue) chỉ dành cho dây Trung tính `N`** (IEC 60204-1 §13.2.3). Mạch điều khiển DC dùng **`DBU` (Dark Blue)** (IEC 60204-1 §13.2.4) — cấm dùng `BU` cho dây tín hiệu/điều khiển.
 

@@ -8,6 +8,7 @@ import sys
 import tempfile
 import types
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -56,7 +57,7 @@ def paren_depth(lisp: str) -> int:
 class GeneratedLispTests(unittest.TestCase):
     def capture(self, func, args):
         calls = []
-        with mock.patch.object(M, "_eval_in_acad_lisp", lambda expr, **kw: calls.append(expr) or "x.dwg"):
+        with mock.patch.object(M, "_eval_in_acad_lisp", lambda expr, **kw: calls.append(expr) or ("OK" if "_AEREBUILDDB" in expr else "x.dwg")):
             func(args)
         self.assertTrue(calls)
         return calls
@@ -143,7 +144,7 @@ class FailClosedTests(unittest.TestCase):
 
     def test_error_path_undoes_to_its_own_mark_and_never_saves(self):
         calls = []
-        with mock.patch.object(M, "_eval_in_acad_lisp", lambda expr, **kw: calls.append(expr) or "x.dwg"):
+        with mock.patch.object(M, "_eval_in_acad_lisp", lambda expr, **kw: calls.append(expr) or ("OK" if "_AEREBUILDDB" in expr else "x.dwg")):
             M._run_acade_lisp_checked("(princ)", [], auto_save=True)
         expr = calls[0]
         self.assertNotIn('"_.U")', expr)
@@ -155,8 +156,26 @@ class FailClosedTests(unittest.TestCase):
             mdb = Path(tmp) / "p.mdb"
             mdb.write_bytes(b"")
             with mock.patch.object(M, "_odbc_query_mdb", query), \
+                    mock.patch.object(M.acade_db, "table", lambda *a: self.drawings(mdb)), \
                     mock.patch.object(M, "tool_autocad_draw_entities", side_effect=AssertionError("must not draw")):
                 return M.tool_acade_place_db_reports_on_drawing({"mdb_path": str(mdb), "report_type": rtype})
+
+    def drawings(self, mdb):
+        """One sheet whose components are up to date; wstamp decides whether its wires are too."""
+        stamp = datetime.fromtimestamp(int(mdb.stat().st_mtime)).strftime("%Y%m%d.%H%M%S")
+        return [{"DWGIX": "1", "DWGNAME": str(mdb), "STAMP": stamp, "WSTAMP": getattr(self, "wstamp", None) or stamp}]
+
+    def test_old_wire_data_is_never_placed(self):
+        self.wstamp = "???"  # what ACADE writes when a sheet is saved after the from/to list was built
+        for rtype in ("WIRE_FROM_TO", "CABLE_SUMMARY"):
+            with self.subTest(report=rtype), self.assertRaisesRegex(RuntimeError, "out of date"):
+                self.report(rtype, mock.Mock(side_effect=AssertionError("must not query")))
+        self.assertFalse(self.report("BOM", lambda p, sql: [])["placed"])  # the BOM does not use wires
+
+    def test_wire_report_joins_by_sheet(self):
+        queries = []
+        self.report("WIRE_FROM_TO", lambda p, sql: queries.append(sql) or [])
+        self.assertIn("w.DWGIX1 = wt.DWGIX", queries[0])  # without it, 45 wires became 67 rows
 
     def test_empty_wire_list_places_nothing_and_invents_nothing(self):
         queries = []

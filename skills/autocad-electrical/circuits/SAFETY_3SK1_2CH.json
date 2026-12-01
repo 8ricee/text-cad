@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "circuit_type": "SAFETY_3SK1_2CH",
+  "version": "1.0.0",
+  "description": "Two-channel emergency stop with a 3SK1 safety relay. A safety engineer must confirm the design.",
+  "extents": {"x_lo": -14, "x_hi": 74, "y_lo": 80, "y_hi": 256},
+  "defaults": {"estop_tag": "-S10", "safety_tag": "-K_SAF1", "inst": "=SAFETY"},
+  "fixed_parts": {"estop_cat": "3SU1150-1HB20-1CG0", "relay_cat": "3SK1111-1AB30"},
+  "coordinates": {"y_k": 125, "x_a1": "x0+8", "x_ch1": "x0+20", "x_ch2": "x0+34", "x_en": "x0+48", "x_left": "x0-8", "x_right": "x0+68", "x_y": "x0+61", "x_fb": "x0+65"},
+  "wires": [
+    {"p1": ["x_a1", 250], "p2": ["x_a1", "y_k+55"], "layer": "CTRL_24VDC_DBU_0.75"},
+    {"p1": ["x_en", 250], "p2": ["x_en", "y_k+55"], "layer": "CTRL_24VDC_DBU_0.75"},
+    {"p1": ["x_ch1", 242], "p2": ["x_ch1", "y_k+55"], "layer": "SAFE_24VDC_YE_0.75"},
+    {"p1": ["x_ch2", 242], "p2": ["x_ch2", "y_k+55"], "layer": "SAFE_24VDC_YE_0.75"},
+    {"p1": ["x_ch1", "y_k-5"], "p2": ["x_ch1", 106], "layer": "SAFE_24VDC_YE_0.75"},
+    {"p1": ["x_ch1", 106], "p2": ["x_left", 106], "layer": "SAFE_24VDC_YE_0.75"},
+    {"p1": ["x_left", 106], "p2": ["x_left", 242], "layer": "SAFE_24VDC_YE_0.75"},
+    {"p1": ["x_left", 242], "p2": ["x_ch1", 242], "layer": "SAFE_24VDC_YE_0.75"},
+    {"p1": ["x_ch2", "y_k-5"], "p2": ["x_ch2", 98], "layer": "SAFE_24VDC_YE_0.75"},
+    {"p1": ["x_ch2", 98], "p2": ["x_right", 98], "layer": "SAFE_24VDC_YE_0.75"},
+    {"p1": ["x_right", 98], "p2": ["x_right", 242], "layer": "SAFE_24VDC_YE_0.75"},
+    {"p1": ["x_right", 242], "p2": ["x_ch2", 242], "layer": "SAFE_24VDC_YE_0.75"},
+    {"p1": ["x_a1", "y_k-5"], "p2": ["x_a1", 86], "layer": "CTRL_0VDC_BUWH_0.75"},
+    {"p1": ["x_en", "y_k-5"], "p2": ["x_en", 86], "layer": "SAFE_24VDC_YE_0.75"},
+    {"p1": ["x_y", "y_k+34"], "p2": ["x_fb", "y_k+34"], "layer": "SAFE_24VDC_YE_0.75"},
+    {"p1": ["x_fb", "y_k+34"], "p2": ["x_fb", "y_k+18"], "layer": "SAFE_24VDC_YE_0.75"},
+    {"p1": ["x_fb", "y_k+18"], "p2": ["x_y", "y_k+18"], "layer": "SAFE_24VDC_YE_0.75"}
+  ],
+  "arrows": [
+    {"kind": "destination", "point": ["x_a1", 250], "sigcode": "BUS_24VDC_PELV", "wireno": "+24VDC"},
+    {"kind": "destination", "point": ["x_en", 250], "sigcode": "BUS_24VDC_PELV", "wireno": "+24VDC"},
+    {"kind": "destination", "point": ["x_a1", 86], "sigcode": "BUS_0VDC_PELV", "wireno": "0VDC"},
+    {"kind": "source", "point": ["x_en", 86], "sigcode": "SAFE_24VDC_EN", "wireno": "+24V_SAFE"}
+  ],
+  "symbols": [
+    {"block": "VPB12", "point": ["x_ch1", 212], "attributes": {"TAG1": "{estop_tag}", "CAT": "{estop_cat}", "LOC": "+DOOR", "INST": "{inst}", "DESC1": "E-STOP 2CH NC"}, "poles": 2, "pole_spacing": 14},
+    {"block": "VK1_SAFE", "point": ["x0", "y_k"], "attributes": {"TAG1": "{safety_tag}", "CAT": "{relay_cat}", "LOC": "+MAIN_PNL", "INST": "{inst}", "DESC1": "SAFETY RELAY 3SK1"}}
+  ],
+  "warnings": [
+    "This tool does not confirm the safety function of {safety_tag}. A safety engineer must check the design."
+  ]
+}

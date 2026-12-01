@@ -93,6 +93,9 @@ RULES: dict[str, Any] = {
     "layers.wire_patterns": _is_text_list,
     "layers.wires": _is_text_list,
     "layers.phases": lambda v: _is_text_list(v) and len(v) == 5,
+    # Up to 16 mm2 the PE conductor has the size of the phase conductor, so one size per layer set is enough.
+    "layers.power_sizes_mm2": lambda v: isinstance(v, list) and bool(v) and len(set(map(str, v))) == len(v)
+    and all(_is_number(x) and 0 < x <= 16 for x in v),
     "layers.link": _is_text,
     "layers.locbox": _is_text,
     "layers.neutral_only_colors": _is_text_list,
@@ -134,6 +137,7 @@ def validate(std: dict[str, Any]) -> list[str]:
     wires = get(std, "layers.wires")
     errors += [f"phase layer {p} is not in layers.wires" for p in get(std, "layers.phases") if p not in wires]
     prefixes = tuple(p.rstrip("*") for p in get(std, "layers.wire_patterns"))
+    errors += [f"layer {w} must end with _COLOUR_SIZE" for w in wires if wire_type(w) is None]
     errors += [f"layer {w} does not match layers.wire_patterns" for w in wires if not w.startswith(prefixes)]
     errors += [f"family_map {k} -> {v}: {v} is not in families" for k, v in std["family_map"].items() if v not in std["families"]]
     errors += [f"overridable key '{k}' is not a known key" for k in std["overridable"] if k not in RULES]
@@ -141,6 +145,30 @@ def validate(std: dict[str, Any]) -> list[str]:
     if not (f[0] <= s[0] and s[1] <= f[1] and f[2] <= s[2] and s[3] <= f[3]):
         errors.append("drawing.safe_zone must lie inside drawing.frame_zone")
     return errors
+
+
+POWER_ROLES = ("L1", "L2", "L3", "N", "PE")
+
+
+def wire_type(layer: str) -> tuple[str, str] | None:
+    """(colour, size) written in a wire layer name: PWR_L1_BN_2.5 -> ("BN", "2.5"). None if the name has no such end."""
+    m = re.fullmatch(r"[A-Z]+_[A-Z0-9_]+_([A-Z]+)_(\d+(?:\.\d+)?)", layer)
+    return (m.group(1), m.group(2)) if m else None
+
+
+def power_layer(std: dict[str, Any], role: str, size: float) -> str:
+    """Wire layer of a phase, N or PE conductor for an allowed size, e.g. ("L1", 4) -> PWR_L1_BN_4."""
+    if role not in POWER_ROLES:
+        raise StandardError(f"unknown conductor {role!r} (use {', '.join(POWER_ROLES)})")
+    if size not in get(std, "layers.power_sizes_mm2"):
+        raise StandardError(f"{size:g} mm2 is not in layers.power_sizes_mm2")
+    return f"{get(std, 'layers.phases')[POWER_ROLES.index(role)].rsplit('_', 1)[0]}_{size:g}"
+
+
+def wire_layers(std: dict[str, Any]) -> list[str]:
+    """Every wire layer the standard allows: the listed ones plus the power layers in every allowed size."""
+    sized = [power_layer(std, role, size) for size in get(std, "layers.power_sizes_mm2") for role in POWER_ROLES]
+    return list(dict.fromkeys(get(std, "layers.wires") + sized))
 
 
 def load(path: Path | None = None) -> dict[str, Any]:
@@ -175,7 +203,8 @@ def load_project(folder: Path, std: dict[str, Any] | None = None) -> tuple[dict[
         errors.append(f"schema_version must be {SCHEMA_VERSION}")
     pinned = (cfg.get("standard_id"), cfg.get("standard_version"))
     if pinned != (std["standard_id"], std["version"]):
-        errors.append(f"project uses standard {pinned[0]} {pinned[1]}, installed is {std['standard_id']} {std['version']}")
+        errors.append(f"project uses standard {pinned[0]} {pinned[1]}, installed is {std['standard_id']} {std['version']} "
+                      "(preview and lock the new version with acade_project_standard)")
     if not re.fullmatch(r"[A-Z0-9]{2,12}", str(cfg.get("project_code") or "")):
         errors.append("project_code must be 2-12 characters A-Z or 0-9")
     merged, seen = copy.deepcopy(std), set()
@@ -305,6 +334,7 @@ def conventions(std: dict[str, Any]) -> dict[str, str]:
         "COLOR_PROFILE": ly["color_profile"],
         "WIRE_LAYERS": csv_(ly["wires"]),
         "PHASE_LAYERS": csv_(ly["phases"]),
+        "POWER_SIZES_MM2": csv_(ly["power_sizes_mm2"]),
         "LAYER_LINK": ly["link"],
         "LAYER_LOCBOX": ly["locbox"],
         "NEUTRAL_ONLY_COLORS": csv_(ly["neutral_only_colors"]),

@@ -5,6 +5,7 @@ Runs on any OS without AutoCAD and cross-checks:
   - .wdp       : ?[5] tag, ?[9] wire number, ?[22] X-zones, ?[26] wire layers, ?[44] LINK, ?[58] LOCBOX;
                  with acade_project.json next to it, also its sheet names and numbers
   - documents  : wire layers (cad-layers-and-colors.md), folders and sheet names (cad-project-naming)
+  - circuits   : circuits/*.json: structure, wire layers, fixed parts and their symbols
   - code       : no repeated zones or wire layer filter, no wire layer outside the standard
   - families   : catalog FAMILY, PLC LOC and WIRETYPE are codes of the standard
   (The .dwt templates cannot be read here; the Gatekeeper checks WD_M in the drawings.)
@@ -32,6 +33,8 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+import acade_circuits
+import acade_db
 import acade_standard
 import design_checks
 
@@ -106,8 +109,38 @@ def check_sources(rep: Report, std: dict, server: Path, layout: Path, audit: Pat
                 if wire_filter in node.value:
                     rep.err(f"{path.name}:{node.lineno}", "wire layer filter is hard-coded; read it from acade_standard")
                 for layer in layer_re.findall(node.value):
-                    if layer not in std["layers"]["wires"]:
+                    if layer not in acade_standard.wire_layers(std):
                         rep.err(f"{path.name}:{node.lineno}", f"wire layer {layer} is not in the standard")
+
+
+def check_circuits(rep: Report, std: dict, cat_rows: list[dict[str, str]], folder: Path) -> None:
+    """Circuit files: structure, wire layers, and fixed parts that are in the catalog and drawn with a known symbol."""
+    names = acade_circuits.available(folder)
+    if not names:
+        rep.err(str(folder), "no circuit files")
+    for name in names:
+        where = f"circuits/{name}.json"
+        try:
+            data = acade_circuits.load(name, folder)
+        except (acade_circuits.CircuitError, acade_standard.StandardError) as exc:
+            rep.err(where, str(exc))
+            continue
+        for layer in {w["layer"] for w in data["wires"] if "layer" in w}:
+            if layer not in acade_standard.wire_layers(std):
+                rep.err(where, f"wire layer {layer} is not in the standard")
+        fixed = data.get("fixed_parts") or {}
+        symbols = [{"PAR1_CHLD2": "1", "TAGNAME": key, "MFG": "", "CAT": cat, "BLOCK": s["block"]}
+                   for key, cat in fixed.items() for s in data["symbols"] if s["attributes"].get("CAT") == f"{{{key}}}"]
+        rows = {r["CAT"].upper(): r for r in cat_rows}
+        for s in symbols:
+            s["MFG"] = rows.get(s["CAT"].upper(), {}).get("MFG", "")
+        errors, review = acade_db.part_issues(cat_rows, symbols)
+        for msg in errors:
+            rep.err(where, msg)
+        for msg in review:
+            rep.warn(where, f"{msg} (an engineer must confirm)")
+        if len(symbols) < len(fixed):
+            rep.err(where, "a fixed part is not used by any symbol")
 
 
 def check_families(rep: Report, std: dict, cat_rows: list[dict[str, str]]) -> None:
@@ -158,7 +191,7 @@ def check_plc(rep: Report, std: dict, plc_rows: list[dict[str, str]], cat_rows: 
         modules[(r.get("RACK", "0"), r.get("SLOT", ""))].append(r)
         if r.get("LOC") not in std["locations"]:
             rep.err(where, f"LOC {r.get('LOC')!r} is not a location code of the standard")
-        if r.get("WIRETYPE") not in std["layers"]["wires"]:
+        if r.get("WIRETYPE") not in acade_standard.wire_layers(std):
             rep.err(where, f"WIRETYPE {r.get('WIRETYPE')!r} is not a wire layer of the standard")
         if r.get("CODE", "").upper() not in cats:
             rep.err(where, f"CODE {r.get('CODE')!r} not in catalog_master_seed.csv")
@@ -267,6 +300,7 @@ def main() -> None:
                            SKILL_DIR.parent / "cad-project-naming" / "SKILL.md")
     check_sources(rep, std, mcp_dir / "autocad_mcp_server.py", mcp_dir / "acade_layout.py",
                   SKILL_DIR / "scripts" / "acade_electrical_audit.py")
+    check_circuits(rep, std, cat_rows, SKILL_DIR / "circuits")
     check_families(rep, std, cat_rows)
     check_catalog(rep, cat_rows, read_csv(args.footprints))
     plc_rows = read_csv(args.plc_csv)
