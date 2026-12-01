@@ -15,12 +15,15 @@ public static class ResultView
     private static readonly JsonSerializerOptions Pretty = new() { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private static readonly string[] VerdictKeys = ["allowed", "ready", "passed", "matches", "up_to_date", "ok"];
     private static readonly string[] ProblemKeys =
-        ["blockers", "errors", "error", "issues", "differences", "standard_errors", "stale", "failed_step", "suggestion_error", "pending_parents"];
+        ["blockers", "errors", "error", "issues", "differences", "standard_errors", "stale", "failed_step", "suggestion_error", "pending_parents",
+         "problems", "missing_data", "outdated"];
 
     public static readonly Dictionary<string, string> Labels = new()
     {
         ["blockers"] = "Lỗi chặn phát hành", ["errors"] = "Lỗi", ["error"] = "Lỗi", ["issues"] = "Vấn đề", ["differences"] = "Khác chuẩn",
         ["standard_errors"] = "Khác chuẩn", ["stale"] = "Dữ liệu đã cũ", ["warnings"] = "Cảnh báo", ["engineer_review"] = "Kỹ sư phải xem",
+        ["problems"] = "Dữ liệu sai", ["missing_data"] = "Thiếu dữ liệu", ["outdated"] = "Số dây chưa cập nhật", ["manual_steps"] = "Các bước làm tay",
+        ["wire_types"] = "Loại dây", ["strips"] = "Dải cầu đấu", ["cables"] = "Cáp", ["cores"] = "Lõi cáp", ["dry_run"] = "Chỉ xem trước",
         ["pending_parents"] = "Tiếp điểm chưa có cuộn dây", ["suggestion_error"] = "Không gợi ý được vị trí", ["failed_step"] = "Bước bị lỗi",
         ["counts"] = "Số lượng", ["samples"] = "Ví dụ lỗi", ["changes"] = "Thay đổi", ["compare_by_eye"] = "Trang phải xem bằng mắt",
         ["confirmations_needed"] = "Cần người xác nhận", ["not_checked"] = "Chưa kiểm tra", ["rows"] = "Dữ liệu", ["total"] = "Tổng số",
@@ -42,7 +45,7 @@ public static class ResultView
     /// <summary>The verdict. Good only if the tool itself says so and reports no problem; a finished call alone is not a pass.</summary>
     public static (ResultLevel Level, string Text) Verdict(JsonObject data, string phase)
     {
-        bool problems = ProblemKeys.Any(k => !IsEmpty(data[k]));
+        bool problems = ProblemKeys.Any(k => !IsEmpty(data[k])) || data["drawing_in_project"]?.ToString() == "false";
         bool review = !IsEmpty(data["warnings"]) || !IsEmpty(data["engineer_review"]) || !IsEmpty(data["confirmations_needed"]) || !IsEmpty(data["compare_by_eye"]);
         List<bool> verdicts = [.. VerdictKeys.Select(k => data[k]).OfType<JsonValue>().Where(v => v.GetValueKind() is JsonValueKind.True or JsonValueKind.False)
             .Select(v => v.GetValue<bool>())];
@@ -99,7 +102,8 @@ public static class ResultView
         int count = value switch { JsonArray a => a.Count, _ => 0 };
         return new Expander
         {
-            Header = Labels.GetValueOrDefault(key, key) + (count > 0 ? $" ({count})" : ""),
+            // A text block: in a plain string, WPF would hide "_" and use the next letter as a shortcut key.
+            Header = new TextBlock { Text = Labels.GetValueOrDefault(key, key) + (count > 0 ? $" ({count})" : "") },
             Foreground = theme.Text,
             IsExpanded = expanded,
             Margin = new Thickness(0, 0, 0, 6),

@@ -1,5 +1,10 @@
 # Changelog
 
+## AutoCAD add-in 1.2.1, server 3.4.0 — 2026-12-01
+- **Panel / Bảng điều khiển**: command `AGYPANEL` and ribbon tab "Agy ACADE" with five groups. Changes need a preview and a confirmation, or only a confirmation if there is no preview. Release approvals must be typed by a person. Writing actions are not tested in ACADE yet. / Lệnh `AGYPANEL` và tab ribbon "Agy ACADE" có năm nhóm. Thao tác có ghi phải xem trước rồi xác nhận; nếu không có bản xem trước thì chỉ xác nhận. Phần duyệt phát hành phải do người tự nhập. Chưa thử thao tác ghi trong ACADE.
+- **Server 3.4.0**: one tool at a time across all server processes. Report tables can be previewed. The audit and report tables can use the active project, and `acade_run_reports_and_retag` has `all_sheets`. / Mỗi lúc chỉ chạy một tool. Bảng báo cáo có bản xem trước. Gatekeeper và bảng báo cáo dùng được dự án đang mở; có thêm `all_sheets`.
+- **1.2.1**: after 1.2.0 was tried in ACADE: missing data is now shown as a warning, names keep their `_`, and the palette opens larger. Not checked in ACADE yet. / Sau khi thử 1.2.0 trong ACADE: thiếu dữ liệu sẽ hiện cảnh báo, tên giữ đúng dấu `_`, bảng mở lớn hơn. Chưa kiểm tra lại trong ACADE.
+
 ## AutoCAD add-in 1.1.0 — 2026-12-01
 - **Security / Bảo mật**: the add-in no longer adds the temp folder to `TRUSTEDPATHS` and no longer writes or loads a LISP file. AutoCAD fetches each command from memory. The update does not remove an entry that 1.0.0 already saved: check `TRUSTEDPATHS` on every computer that used it. / Add-in không còn thêm thư mục tạm vào `TRUSTEDPATHS`, không ghi hay nạp file LISP. Bản cập nhật không xóa mục mà 1.0.0 đã lưu: hãy kiểm tra `TRUSTEDPATHS` trên từng máy đã dùng.
 - **Timeouts / Hết giờ**: each request has its own id. Late results cannot reach another request, a command that timed out before it started never runs, and one that had started reports `STATE UNKNOWN`. `autocad_status` returns `bridgeVersion`. / Mỗi lệnh có mã riêng: kết quả đến muộn không lẫn sang lệnh khác, lệnh hết giờ trước khi chạy sẽ không chạy nữa, lệnh đã chạy thì báo `STATE UNKNOWN`.

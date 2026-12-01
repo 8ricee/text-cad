@@ -125,7 +125,8 @@ public sealed class PanelHost : IPanelHost
             {
                 Style = PaletteSetStyles.ShowCloseButton | PaletteSetStyles.ShowAutoHideButton | PaletteSetStyles.ShowPropertiesMenu,
                 DockEnabled = DockSides.Left | DockSides.Right,
-                MinimumSize = new System.Drawing.Size(320, 400),
+                // AutoCAD opened the palette at its minimum size, not at Size, so the minimum must be large enough to work with.
+                MinimumSize = new System.Drawing.Size(360, 600),
                 KeepFocus = true,
             };
             palette.AddVisual("Công cụ", _panel);

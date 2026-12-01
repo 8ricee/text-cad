@@ -309,6 +309,11 @@ internal static class UiTests
                 && V("""{"ready":true,"ok":false}""").Level == ResultLevel.Bad
                 && V("""{"issues":[{"a":1}]}""").Level == ResultLevel.Warning
                 && V("""{"stale":["x"],"rows":[]}""").Level == ResultLevel.Warning
+                && V("""{"wire_types":[{"a":1}],"missing_data":["PWR_N_BU_4"],"problems":[]}""").Level == ResultLevel.Warning
+                && V("""{"missing_data":[],"problems":[{"layer":"X"}]}""").Level == ResultLevel.Warning
+                && V("""{"outdated":["h=1"]}""").Level == ResultLevel.Warning
+                && V("""{"drawing_in_project":false}""").Level == ResultLevel.Warning
+                && V("""{"drawing_in_project":true,"missing_data":[],"problems":[],"outdated":[]}""").Level == ResultLevel.Info
                 && V("""{"allowed":false}""", "approve").Level == ResultLevel.Bad
                 && V("""{"dry_run":true}""", "preview").Level == ResultLevel.Info
                 && V("""{"dry_run":true,"engineer_review":["x"]}""", "preview").Level == ResultLevel.Warning;
@@ -366,6 +371,16 @@ internal static class UiTests
             && ToolPanel.ConfirmationText("other", "text") == "text *"
             && ToolPanel.ConfirmationText("review:-W1: EMC", "-W1: EMC").Contains("-W1: EMC")
             && ToolPanel.ConfirmationText("source:SIEMENS X:1", "").Contains("SIEMENS X:1"));
+
+        yield return ("names keep their underscore", () =>
+        {
+            var rig = new Rig();
+            rig.Server.Reply = (_, _) => new ToolReply(true, JsonNode.Parse("""{"some_new_list":["a"],"missing_data":["PWR_N_BU_4"]}""")!.AsObject(), "");
+            rig.Panel.ShowAction("wire_types");
+            rig.Click("Chạy");
+            return rig.Text.Contains("some_new_list (1)") && rig.Text.Contains("Thiếu dữ liệu (1)") && rig.Text.Contains("Có vấn đề")
+                && !rig.All<AccessText>().Any();
+        });
 
         yield return ("tables show odd column names and missing cells", () =>
         {

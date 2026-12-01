@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Agy.AutoCadBridge</AssemblyName>
     <RootNamespace>Agy.AutoCadBridge</RootNamespace>
-    <Version>1.2.0</Version>
+    <Version>1.2.1</Version>
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <NoWarn>$(NoWarn);MSB3277;CA1416</NoWarn>
   </PropertyGroup>

@@ -454,7 +454,7 @@ public sealed class ToolPanel : UserControl
         }
         if (field.Type == "check")
         {
-            var check = new CheckBox { Content = field.Label, IsChecked = value == "true", Foreground = _theme.Text };
+            var check = new CheckBox { Content = new TextBlock { Text = field.Label, TextWrapping = TextWrapping.Wrap }, IsChecked = value == "true", Foreground = _theme.Text };
             AutomationProperties.SetName(check, field.Name);
             check.Click += (_, _) => Changed(check.IsChecked == true ? "true" : "");
             row.Children.Add(check);
