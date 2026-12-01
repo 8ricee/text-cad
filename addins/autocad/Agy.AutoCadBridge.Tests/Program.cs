@@ -116,5 +116,7 @@ await Test("starting and timing out at the same moment never disagree", async ()
     return true;
 });
 
+failed += Agy.AutoCadBridge.Tests.UiTests.Run(args is ["--render", var folder] ? folder : null);
+
 Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
 return failed == 0 ? 0 : 1;

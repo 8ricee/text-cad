@@ -30,8 +30,9 @@ import acade_build
 import acade_circuits
 import acade_db
 import acade_release
+import tool_lock
 
-SERVER_INFO = {"name": "autocad-direct", "version": "3.3.0"}
+SERVER_INFO = {"name": "autocad-direct", "version": "3.4.0"}
 PROTOCOL_VERSION = "2024-11-05"
 PIPE_NAME = "agy-autocad-direct"
 
@@ -1329,6 +1330,15 @@ def _update_destinations(sheet_paths: list[str]) -> tuple[dict[str, int], list[s
 def tool_acade_run_reports_and_retag(args: dict[str, Any]) -> dict[str, Any]:
     """Number wires as %S%N through ACADE, update title blocks, save, then rebuild the project database and from/to list."""
     sheet_paths = args.get("sheet_paths") or []
+    if args.get("all_sheets"):
+        if sheet_paths or args.get("wdp_path"):
+            raise ValueError("all_sheets uses the active project: leave out sheet_paths and wdp_path.")
+        wdp, sheets = _project_files({})
+        missing = [p.name for p in sheets if not p.exists()]
+        if missing or not sheets:
+            raise FileNotFoundError(f"Nothing was changed. Missing sheets: {', '.join(missing) or 'the project lists none'}")
+        args = {**args, "wdp_path": str(wdp)}
+        sheet_paths = [str(p) for p in sheets]
     if STANDARD["formats"]["wire_number"] != "%S%N":
         raise ValueError(f"This tool only numbers wires as %S%N, but the standard says {STANDARD['formats']['wire_number']}.")
 
@@ -1476,7 +1486,7 @@ def _tables_lisp(tables: list[dict[str, Any]], paper: bool) -> str:
 
 def tool_acade_place_db_reports_on_drawing(args: dict[str, Any]) -> dict[str, Any]:
     """Query live Project Scratch .mdb (BOM rollup by MFG+CAT+ASSYCODE, WIRE_FROM_TO+fallback, PLCIO, TERMS) and place dynamic AcDbTable (auto-detects PaperSpace on TILEMODE=0)."""
-    mdb_path = Path(args["mdb_path"]).resolve()
+    mdb_path = Path(args["mdb_path"]).resolve() if args.get("mdb_path") else _project_mdb({}, _project_files({})[0])
     report_type = args.get("report_type", "BOM").upper()
     insert_pt = args.get("insert") or [acade_layout.SAFE_ZONE[0], acade_layout.SAFE_ZONE[3]]
     if not mdb_path.exists():
@@ -1549,6 +1559,11 @@ def tool_acade_place_db_reports_on_drawing(args: dict[str, Any]) -> dict[str, An
         except Exception:
             target_space = "ModelSpace"
 
+    if args.get("dry_run"):
+        return {"report_type": report_type, "rows": len(db_rows), "placed_rows": [first, last], "space": target_space, "dry_run": True,
+                "tables": [{"x": t["x"], "y": t["y"], "width": round(sum(t["widths"]), 1), "height": round(sum(t["heights"]), 1),
+                            "rows": len(t["cells"]) - 2} for t in tables],
+                "warnings": ["Other tables on the sheet are only checked when the report is placed."]}
     draw_res = _run_acade_lisp_checked(
         _tables_lisp(tables, target_space == "PaperSpace"), [], auto_save=bool(args.get("auto_save", True)), timeout_sec=180.0)
     return {"report_type": report_type, "rows": len(db_rows), "placed_rows": [first, last], "tables": len(tables), "placed": True,
@@ -2722,9 +2737,12 @@ def tool_acade_execute_plan(args: dict[str, Any]) -> dict[str, Any]:
 
 def tool_acade_electrical_audit(args: dict[str, Any]) -> dict[str, Any]:
     """Run Fail-Closed Database + DWG Gatekeeper v3.3 audit on Project Scratch .mdb and project_dir (both required)."""
+    if not args.get("mdb_path") and not args.get("project_dir"):  # the active project gives both, so they always belong together
+        wdp, _sheets = _project_files({})
+        args = {"mdb_path": str(_project_mdb({}, wdp)), "project_dir": str(wdp.parent)}
+    if not args.get("mdb_path") or not args.get("project_dir"):
+        raise ValueError("FAIL-CLOSED: pass both mdb_path and project_dir, or neither to check the active project.")
     mdb_path = Path(args["mdb_path"]).resolve()
-    if not args.get("project_dir"):
-        raise ValueError("FAIL-CLOSED: project_dir is required (Gatekeeper v3.3 never passes without inspecting every DWG).")
     cmd = [sys.executable, str(AUDIT_SCRIPT), "--mdb", str(mdb_path), "--project-dir", str(Path(args["project_dir"]).resolve())]
     proc = subprocess.run(
         cmd,
@@ -3127,6 +3145,7 @@ TOOLS = [
                 "replace_unlinked_numbers": {"type": "boolean", "default": False, "description": "Delete wire numbers that are not linked to any wire (from older versions of this tool) and number those wires again. Printed numbers can change: only after the user agrees."},
                 "retag_components": {"type": "boolean", "default": False, "description": "Let ACADE rename every component without a fixed tag on the active sheet (for example -K7 to -02KF1). This separates child contacts from their coils. Only when the user asked for automatic tags."},
                 "sheet_paths": {"type": "array", "items": {"type": "string"}},
+                "all_sheets": {"type": "boolean", "default": False, "description": "Use every sheet of the active project (without sheet_paths and wdp_path). Every sheet is changed and saved."},
                 "wdp_path": {"type": "string"},
                 "rgf_path": {"type": "string"},
                 "auto_save": {"type": "boolean", "default": True},
@@ -3139,15 +3158,15 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "mdb_path": {"type": "string"},
+                "mdb_path": MDB_ARG,
                 "report_type": {"type": "string", "enum": ["BOM", "WIRE_FROM_TO", "PLCIO", "TERMINAL_PLAN", "CABLE_SUMMARY"], "default": "BOM"},
                 "insert": {"type": "array", "items": {"type": "number"}, "description": "Top left corner [x, y]. Default: top left of the safe zone."},
                 "first_row": {"type": "integer", "description": "First report row to place (default 1)."},
                 "last_row": {"type": "integer", "description": "Last report row to place (default: the last one)."},
                 "space": {"type": "string", "enum": ["ModelSpace", "PaperSpace"]},
+                "dry_run": {"type": "boolean", "default": False, "description": "Return the positions and sizes without drawing."},
                 "auto_save": {"type": "boolean", "default": True},
             },
-            "required": ["mdb_path"],
         },
     },
     {
@@ -3215,10 +3234,9 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "mdb_path": {"type": "string"},
-                "project_dir": {"type": "string", "description": "Project folder containing the .wdp (or its 01_Drawings folder). Required."},
+                "mdb_path": {"type": "string", "description": "Pass both paths, or neither to check the active ACADE project."},
+                "project_dir": {"type": "string", "description": "Project folder containing the .wdp (or its 01_Drawings folder)."},
             },
-            "required": ["mdb_path", "project_dir"],
         },
     },
     {
@@ -3480,9 +3498,10 @@ def main() -> None:
                 targs = params.get("arguments") or {}
                 if tname not in HANDLERS or tname not in {t["name"] for t in _active_tools()}:
                     raise ValueError(f"Unknown tool: {tname}")
-                if tname in PLAN_DRAWING_TOOLS | PROJECT_EDIT_TOOLS or tname == "acade_run_reports_and_retag":  # acade_execute_plan makes this check itself, once per sheet
-                    _require_drawing_in_project()
-                out = HANDLERS[tname](targs)
+                with tool_lock.exclusive():  # the project check must be inside the lock too
+                    if tname in PLAN_DRAWING_TOOLS | PROJECT_EDIT_TOOLS or tname == "acade_run_reports_and_retag":  # acade_execute_plan makes this check itself, once per sheet
+                        _require_drawing_in_project()
+                    out = HANDLERS[tname](targs)
                 result = {"content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False)}], "isError": False}
             else:
                 _send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}})

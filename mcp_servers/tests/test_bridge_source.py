@@ -14,8 +14,8 @@ def code(path):
 
 class BridgeSourceTests(unittest.TestCase):
     def test_no_trusted_path_temp_folder_or_lisp_file(self):
-        files = sorted(p for p in ADDIN.glob("*.cs"))
-        self.assertIn("LispQueue.cs", [p.name for p in files])
+        files = sorted([*ADDIN.glob("*.cs"), *(ADDIN / "Ui").glob("*.cs")])
+        self.assertTrue({"LispQueue.cs", "ToolServer.cs", "PanelHost.cs"} <= {p.name for p in files})
         for path in files:
             text = code(path)
             for word in ("TRUSTEDPATHS", "SECURELOAD", "GetTempPath", "WriteAllText", '(load ', ".lsp"):

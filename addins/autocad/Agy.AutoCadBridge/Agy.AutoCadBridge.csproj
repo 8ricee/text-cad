@@ -7,12 +7,20 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Agy.AutoCadBridge</AssemblyName>
     <RootNamespace>Agy.AutoCadBridge</RootNamespace>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <NoWarn>$(NoWarn);MSB3277;CA1416</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Ui\actions.json" LogicalName="actions.json" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="AdWindows">
+      <HintPath>C:\Program Files\Autodesk\AutoCAD 2027\AdWindows.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
     <Reference Include="accoremgd">
       <HintPath>C:\Program Files\Autodesk\AutoCAD 2027\accoremgd.dll</HintPath>
       <Private>false</Private>

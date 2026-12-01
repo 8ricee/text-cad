@@ -1,0 +1,270 @@
+{
+  "schema_version": 1,
+  "groups": [
+    {"id": "project", "title": "Dự án", "hint": "Kiểm tra và tra cứu. Không thay đổi bản vẽ."},
+    {"id": "draw", "title": "Vẽ mạch", "hint": "Chèn mạch và sửa thiết bị trên trang đang mở."},
+    {"id": "wiring", "title": "Dây, cầu đấu, cáp", "hint": "Kiểm tra và sửa dữ liệu đấu nối."},
+    {"id": "panel", "title": "Tủ điện, báo cáo", "hint": "Đánh số, bố trí tủ và đặt bảng báo cáo."},
+    {"id": "release", "title": "Phát hành", "hint": "Gatekeeper, so sánh phiên bản và phát hành hồ sơ."}
+  ],
+  "actions": [
+    {
+      "id": "active_project", "group": "project", "kind": "read", "tool": "acade_active_project",
+      "title": "Dự án đang mở", "help": "Xem dự án, bản vẽ đang mở và các điểm khác chuẩn."
+    },
+    {
+      "id": "preflight", "group": "project", "kind": "read", "tool": "acade_preflight",
+      "title": "Kiểm tra trước khi vẽ", "help": "Kiểm tra chuẩn, các trang, file khóa, CSDL và ký hiệu. Chỉ nên vẽ khi đã sẵn sàng."
+    },
+    {
+      "id": "query", "group": "project", "kind": "read", "tool": "acade_query_project",
+      "title": "Tra cứu dữ liệu", "help": "Tìm trong CSDL của dự án. Nếu dữ liệu đã cũ, kết quả sẽ có cảnh báo.",
+      "fields": [
+        {"name": "what", "label": "Loại dữ liệu", "type": "choice", "required": true, "default": "components", "options": [
+          ["components", "Thiết bị"], ["pins", "Chân thiết bị"], ["wires", "Dây (từ - đến)"], ["cables", "Cáp và lõi"],
+          ["terminals", "Cầu đấu"], ["plc", "I/O của PLC"], ["panel", "Thiết bị trên tủ"], ["signals", "Mũi tên tín hiệu"],
+          ["wire_types", "Loại dây"], ["drawings", "Các trang"]]},
+        {"name": "find", "label": "Nội dung cần tìm", "type": "text", "hint": "Ví dụ: K1. Để trống để xem tất cả."},
+        {"name": "limit", "label": "Số dòng tối đa (1-500)", "type": "integer", "default": "100"}
+      ]
+    },
+    {
+      "id": "drawing_properties", "group": "project", "kind": "read", "tool": "acade_drawing_properties",
+      "title": "Thuộc tính các trang (WD_M)", "help": "So sánh thiết lập của từng trang với chuẩn. Tool hướng dẫn các bước để bạn tự sửa."
+    },
+    {
+      "id": "project_standard", "group": "project", "kind": "read", "tool": "acade_project_standard", "args": {"action": "check"},
+      "title": "Phiên bản chuẩn của dự án", "help": "Xem dự án đang khóa phiên bản chuẩn nào và các điểm chưa khớp."
+    },
+
+    {
+      "id": "sheet_state", "group": "draw", "kind": "read", "tool": "acade_sheet_state",
+      "title": "Chỗ trống trên trang", "help": "Xem thanh cái, các tag đã dùng và những cột còn trống trên trang đang mở.",
+      "fields": [
+        {"name": "circuit_type", "label": "Gợi ý vị trí cho mạch", "type": "choice", "options": [
+          ["DOL_3P", "Khởi động trực tiếp (DOL)"], ["VFD_3P", "Biến tần"], ["PSU_24VDC_PELV", "Nguồn 24 VDC"], ["SAFETY_3SK1_2CH", "Mạch an toàn 3SK1"]]}
+      ]
+    },
+    {
+      "id": "select_devices", "group": "draw", "kind": "read", "tool": "acade_select_devices",
+      "title": "Chọn thiết bị cho động cơ", "help": "Gợi ý thiết bị và cáp từ catalog. Kỹ sư phải kiểm tra lại. Nhập mã động cơ, công suất hoặc dòng định mức.",
+      "fields": [
+        {"name": "motor_cat", "label": "Mã động cơ", "type": "text"},
+        {"name": "power_kw", "label": "Công suất (kW)", "type": "number"},
+        {"name": "in_a", "label": "Dòng định mức (A)", "type": "number"},
+        {"name": "starter", "label": "Kiểu khởi động", "type": "choice", "default": "DOL", "options": [["DOL", "Trực tiếp (DOL)"], ["VFD", "Biến tần"]]},
+        {"name": "length_m", "label": "Chiều dài cáp (m)", "type": "number"}
+      ]
+    },
+    {
+      "id": "bus", "group": "draw", "kind": "preview", "tool": "acade_insert_verified_circuit", "args": {"circuit_type": "BUS_3PH_N_PE"},
+      "preview": {"dry_run": true}, "apply": {"dry_run": false},
+      "title": "Thanh cái 3P+N+PE", "help": "Vẽ năm thanh cái từ cầu đấu -X0 tới các mũi tên nguồn, rồi lưu trang.",
+      "fields": [
+        {"name": "panel_wire_mm2", "label": "Tiết diện dây trong tủ (mm²)", "type": "choice", "number": true, "required": true, "options": [["2.5", "2,5"], ["4", "4"], ["6", "6"], ["10", "10"], ["16", "16"]]},
+        {"name": "panel_wire_source", "label": "Nguồn tính tiết diện", "type": "text", "required": true, "hint": "Tên bảng tính hoặc tài liệu"},
+        {"name": "upstream_protection_a", "label": "Bảo vệ phía trước (A)", "type": "number", "required": true},
+        {"name": "terminal_cat", "label": "Mã cầu đấu", "type": "text", "required": true},
+        {"name": "pe_terminal_cat", "label": "Mã cầu đấu PE", "type": "text", "hint": "Để trống nếu chưa chọn được mã"},
+        {"name": "inst", "label": "Cụm (INST)", "type": "text", "hint": "Ví dụ: =MAIN"}
+      ]
+    },
+    {
+      "id": "dol", "group": "draw", "kind": "preview", "tool": "acade_insert_verified_circuit", "args": {"circuit_type": "DOL_3P"},
+      "preview": {"dry_run": true}, "apply": {"dry_run": false}, "pin": ["origin_x"],
+      "title": "Khởi động trực tiếp (DOL)", "help": "Vẽ MPCB, contactor, cầu đấu, cáp và động cơ, rồi lưu trang. Không nhập MPCB thì tool chọn theo động cơ.",
+      "fields": [
+        {"name": "motor_tag", "label": "Tag động cơ", "type": "text", "required": true, "hint": "Ví dụ: -M1"},
+        {"name": "mpcb_tag", "label": "Tag MPCB", "type": "text", "required": true, "hint": "Ví dụ: -Q1"},
+        {"name": "contactor_tag", "label": "Tag contactor", "type": "text", "required": true, "hint": "Ví dụ: -K1"},
+        {"name": "motor_cat", "label": "Mã động cơ", "type": "text", "required": true},
+        {"name": "mpcb_cat", "label": "Mã MPCB", "type": "text"},
+        {"name": "panel_wire_mm2", "label": "Tiết diện dây trong tủ (mm²)", "type": "choice", "number": true, "required": true, "options": [["2.5", "2,5"], ["4", "4"], ["6", "6"], ["10", "10"], ["16", "16"]]},
+        {"name": "panel_wire_source", "label": "Nguồn tính tiết diện", "type": "text", "required": true, "hint": "Tên bảng tính hoặc tài liệu"},
+        {"name": "motor_cable_mm2", "label": "Tiết diện cáp động cơ (mm²)", "type": "choice", "number": true, "required": true, "options": [["2.5", "2,5"], ["4", "4"], ["6", "6"], ["10", "10"], ["16", "16"]]},
+        {"name": "motor_cable_length_m", "label": "Chiều dài cáp (m)", "type": "number", "required": true},
+        {"name": "terminal_cat", "label": "Mã cầu đấu", "type": "text", "required": true},
+        {"name": "pe_terminal_cat", "label": "Mã cầu đấu PE", "type": "text", "hint": "Để trống nếu chưa chọn được mã"},
+        {"name": "cable_cat", "label": "Mã cáp", "type": "text"},
+        {"name": "inst", "label": "Cụm (INST)", "type": "text", "hint": "Ví dụ: =PLC1"},
+        {"name": "desc1", "label": "Mô tả động cơ", "type": "text"},
+        {"name": "origin_x", "label": "Vị trí X (mm)", "type": "number", "hint": "Để trống để tự chọn chỗ trống"}
+      ]
+    },
+    {
+      "id": "vfd", "group": "draw", "kind": "preview", "tool": "acade_insert_verified_circuit", "args": {"circuit_type": "VFD_3P"},
+      "preview": {"dry_run": true}, "apply": {"dry_run": false}, "pin": ["origin_x"],
+      "title": "Biến tần", "help": "Vẽ bảo vệ ngõ vào, biến tần, cầu đấu, cáp và động cơ, rồi lưu trang. Lấy số liệu biến tần từ datasheet.",
+      "fields": [
+        {"name": "vfd_tag", "label": "Tag biến tần", "type": "text", "required": true, "hint": "Ví dụ: -U1"},
+        {"name": "motor_tag", "label": "Tag động cơ", "type": "text", "required": true, "hint": "Ví dụ: -M2"},
+        {"name": "mpcb_tag", "label": "Tag bảo vệ ngõ vào", "type": "text", "required": true, "hint": "Ví dụ: -Q6"},
+        {"name": "vfd_cat", "label": "Mã biến tần", "type": "text", "required": true},
+        {"name": "motor_cat", "label": "Mã động cơ", "type": "text", "required": true},
+        {"name": "mpcb_cat", "label": "Mã bảo vệ ngõ vào", "type": "text", "required": true},
+        {"name": "vfd_input_a", "label": "Dòng vào định mức (A)", "type": "number", "required": true},
+        {"name": "vfd_max_protection_a", "label": "Bảo vệ ngõ vào tối đa (A)", "type": "number", "required": true},
+        {"name": "vfd_data_source", "label": "Datasheet và số trang", "type": "text", "required": true},
+        {"name": "panel_wire_mm2", "label": "Tiết diện dây trong tủ (mm²)", "type": "choice", "number": true, "required": true, "options": [["2.5", "2,5"], ["4", "4"], ["6", "6"], ["10", "10"], ["16", "16"]]},
+        {"name": "panel_wire_source", "label": "Nguồn tính tiết diện", "type": "text", "required": true, "hint": "Tên bảng tính hoặc tài liệu"},
+        {"name": "motor_cable_mm2", "label": "Tiết diện cáp động cơ (mm²)", "type": "choice", "number": true, "required": true, "options": [["2.5", "2,5"], ["4", "4"], ["6", "6"], ["10", "10"], ["16", "16"]]},
+        {"name": "motor_cable_length_m", "label": "Chiều dài cáp (m)", "type": "number", "required": true},
+        {"name": "terminal_cat", "label": "Mã cầu đấu", "type": "text", "required": true},
+        {"name": "pe_terminal_cat", "label": "Mã cầu đấu PE", "type": "text", "hint": "Để trống nếu chưa chọn được mã"},
+        {"name": "cable_cat", "label": "Mã cáp", "type": "text"},
+        {"name": "inst", "label": "Cụm (INST)", "type": "text", "hint": "Ví dụ: =PLC1"},
+        {"name": "origin_x", "label": "Vị trí X (mm)", "type": "number", "hint": "Để trống để tự chọn chỗ trống"}
+      ]
+    },
+    {
+      "id": "psu", "group": "draw", "kind": "preview", "tool": "acade_insert_verified_circuit", "args": {"circuit_type": "PSU_24VDC_PELV"},
+      "preview": {"dry_run": true}, "apply": {"dry_run": false}, "pin": ["origin_x"],
+      "title": "Nguồn 24 VDC PELV", "help": "Vẽ MCB 2 cực, bộ nguồn và cầu nối 0V-PE, rồi lưu trang.",
+      "fields": [
+        {"name": "psu_tag", "label": "Tag bộ nguồn", "type": "text", "required": true, "hint": "Ví dụ: -G1"},
+        {"name": "mcb_tag", "label": "Tag MCB", "type": "text", "required": true, "hint": "Ví dụ: -Q3"},
+        {"name": "psu_cat", "label": "Mã bộ nguồn", "type": "text", "required": true},
+        {"name": "phase", "label": "Pha cấp nguồn", "type": "choice", "required": true, "options": [["L1", "L1"], ["L2", "L2"], ["L3", "L3"]]},
+        {"name": "panel_wire_mm2", "label": "Tiết diện dây trong tủ (mm²)", "type": "choice", "number": true, "required": true, "options": [["2.5", "2,5"], ["4", "4"], ["6", "6"], ["10", "10"], ["16", "16"]]},
+        {"name": "panel_wire_source", "label": "Nguồn tính tiết diện", "type": "text", "required": true, "hint": "Tên bảng tính hoặc tài liệu"},
+        {"name": "inst", "label": "Cụm (INST)", "type": "text", "hint": "Ví dụ: =MAIN"},
+        {"name": "origin_x", "label": "Vị trí X (mm)", "type": "number", "hint": "Để trống để tự chọn chỗ trống"}
+      ]
+    },
+    {
+      "id": "safety", "group": "draw", "kind": "preview", "tool": "acade_insert_verified_circuit", "args": {"circuit_type": "SAFETY_3SK1_2CH"},
+      "preview": {"dry_run": true}, "apply": {"dry_run": false}, "pin": ["origin_x"],
+      "title": "Mạch an toàn 3SK1", "help": "Vẽ nút dừng khẩn hai kênh và rơ-le 3SK1, rồi lưu trang. Tool KHÔNG xác nhận chức năng an toàn: kỹ sư an toàn phải kiểm tra thiết kế.",
+      "fields": [
+        {"name": "estop_tag", "label": "Tag nút dừng khẩn", "type": "text", "required": true, "hint": "Ví dụ: -S10"},
+        {"name": "safety_tag", "label": "Tag rơ-le an toàn", "type": "text", "required": true, "hint": "Ví dụ: -K_SAF1"},
+        {"name": "inst", "label": "Cụm (INST)", "type": "text", "hint": "Ví dụ: =SAFETY"},
+        {"name": "origin_x", "label": "Vị trí X (mm)", "type": "number", "hint": "Để trống để tự chọn chỗ trống"}
+      ]
+    },
+    {
+      "id": "edit_component", "group": "draw", "kind": "preview", "tool": "acade_edit_component",
+      "preview": {"dry_run": true}, "apply": {"dry_run": false},
+      "title": "Sửa thiết bị", "help": "Chọn một ký hiệu trên bản vẽ rồi bấm \"Lấy từ bản vẽ\". Để trống những mục không đổi. Trang được lưu sau khi sửa.",
+      "fields": [
+        {"name": "handle", "label": "Handle của thiết bị", "type": "handle", "required": true},
+        {"name": "attributes.DESC1", "label": "Mô tả 1", "type": "text"},
+        {"name": "attributes.DESC2", "label": "Mô tả 2", "type": "text"},
+        {"name": "attributes.DESC3", "label": "Mô tả 3", "type": "text"},
+        {"name": "attributes.MFG", "label": "Hãng", "type": "text"},
+        {"name": "attributes.CAT", "label": "Mã hàng", "type": "text"},
+        {"name": "attributes.LOC", "label": "Vị trí (LOC)", "type": "text"},
+        {"name": "attributes.INST", "label": "Cụm (INST)", "type": "text"}
+      ]
+    },
+
+    {
+      "id": "wire_types", "group": "wiring", "kind": "read", "tool": "acade_manage_wire_types", "args": {"action": "list"},
+      "title": "Kiểm tra loại dây", "help": "Xem màu, tiết diện và số dây của từng loại trên trang đang mở."
+    },
+    {
+      "id": "wire_move", "group": "wiring", "kind": "preview", "tool": "acade_manage_wire_types", "args": {"action": "move"},
+      "preview": {"dry_run": true}, "apply": {"dry_run": false},
+      "title": "Đổi tiết diện dây", "help": "Đổi tiết diện theo số dây trên trang đang mở. Dây dẫn và màu phải giữ nguyên. Trang được lưu sau khi sửa.",
+      "fields": [
+        {"name": "from_layer", "label": "Loại dây hiện tại", "type": "text", "required": true, "hint": "Ví dụ: PWR_L1_BN_2.5"},
+        {"name": "to_layer", "label": "Loại dây mới", "type": "text", "required": true, "hint": "Ví dụ: PWR_L1_BN_4"},
+        {"name": "wire_numbers", "label": "Các số dây", "type": "list", "required": true, "hint": "Cách nhau bằng dấu phẩy: 0401, 0402"},
+        {"name": "size_source", "label": "Nguồn tính tiết diện", "type": "text", "required": true}
+      ]
+    },
+    {
+      "id": "signals", "group": "wiring", "kind": "preview", "tool": "acade_sync_signals",
+      "preview": {"dry_run": true}, "apply": {"dry_run": false},
+      "title": "Cập nhật mũi tên tín hiệu", "help": "Tìm mũi tên thiếu mã, nguồn hoặc đích trên trang đang mở. Chỉ cập nhật mã có đúng một nguồn, rồi lưu trang."
+    },
+    {
+      "id": "terminals", "group": "wiring", "kind": "read", "tool": "acade_manage_terminals", "args": {"action": "check"},
+      "title": "Kiểm tra cầu đấu", "help": "Kiểm tra mọi dải cầu đấu: số, mã hàng, số dây và cầu nối."
+    },
+    {
+      "id": "terminal_part", "group": "wiring", "kind": "preview", "tool": "acade_manage_terminals", "args": {"action": "set_part"},
+      "preview": {"dry_run": true}, "apply": {"dry_run": false},
+      "title": "Gán mã cầu đấu", "help": "Gán mã cho cầu đấu trên trang đang mở, rồi lưu trang. Dây PE chỉ nhận cầu đấu PE. Đánh số lại và cầu nối làm trong AETSE.",
+      "fields": [
+        {"name": "strip", "label": "Dải cầu đấu", "type": "text", "required": true, "hint": "Ví dụ: -X1"},
+        {"name": "terminals", "label": "Số cầu đấu", "type": "list", "required": true, "hint": "Cách nhau bằng dấu phẩy: 1, 2, 3"},
+        {"name": "cat", "label": "Mã hàng", "type": "text", "required": true},
+        {"name": "replace", "label": "Thay mã khác đã có", "type": "check"}
+      ]
+    },
+    {
+      "id": "cables", "group": "wiring", "kind": "read", "tool": "acade_manage_cables", "args": {"action": "check"},
+      "title": "Kiểm tra cáp", "help": "Kiểm tra mã, lõi, tiết diện và hai đầu của mọi cáp."
+    },
+    {
+      "id": "cable_assign", "group": "wiring", "kind": "preview", "tool": "acade_manage_cables", "args": {"action": "assign"},
+      "preview": {"dry_run": true}, "apply": {"dry_run": false},
+      "title": "Gán mã và lõi cáp", "help": "Gán cho cáp trên trang đang mở, rồi lưu trang. Tool đề xuất lõi theo thứ tự U, V, W, dùng GNYE cho PE. Xem kỹ bản xem trước.",
+      "fields": [
+        {"name": "cable", "label": "Tag cáp", "type": "text", "required": true, "hint": "Ví dụ: -W1"},
+        {"name": "cat", "label": "Mã cáp", "type": "text", "required": true},
+        {"name": "replace", "label": "Thay mã khác đã có", "type": "check"}
+      ]
+    },
+
+    {
+      "id": "update_sheet", "group": "panel", "kind": "confirm", "tool": "acade_run_reports_and_retag",
+      "title": "Cập nhật trang đang mở", "help": "Đánh số dây, cập nhật khung tên, lưu trang và tạo lại CSDL. Không đổi tag thiết bị.",
+      "confirm": "Trang đang mở sẽ được sửa và LƯU. Sau khi lưu, không thể hoàn tác từ bảng này."
+    },
+    {
+      "id": "update_all", "group": "panel", "kind": "confirm", "tool": "acade_run_reports_and_retag", "args": {"all_sheets": true},
+      "title": "Cập nhật tất cả các trang", "help": "Đánh số dây, cập nhật khung tên và số trang, lưu từng trang, rồi tạo lại CSDL. Không đổi tag thiết bị.",
+      "confirm": "MỌI TRANG của dự án đang mở sẽ được sửa và LƯU. Sau khi lưu, không thể hoàn tác từ bảng này. Hãy sao lưu nếu cần."
+    },
+    {
+      "id": "footprints", "group": "panel", "kind": "preview", "tool": "acade_sync_panel_footprints",
+      "preview": {"dry_run": true}, "apply": {"dry_run": false},
+      "title": "Đặt thiết bị lên tủ", "help": "Mở trang -EL-LAY-. Tool thêm các footprint còn thiếu, rồi lưu trang. Lấy kích thước từ datasheet của tủ. Kỹ sư phải kiểm tra bố trí.",
+      "fields": [
+        {"name": "enclosure_size.width_mm", "label": "Chiều rộng tủ (mm)", "type": "number", "required": true},
+        {"name": "enclosure_size.height_mm", "label": "Chiều cao tủ (mm)", "type": "number", "required": true},
+        {"name": "enclosure_size.plate_width_mm", "label": "Chiều rộng tấm lắp (mm)", "type": "number", "required": true},
+        {"name": "enclosure_size.plate_height_mm", "label": "Chiều cao tấm lắp (mm)", "type": "number", "required": true}
+      ]
+    },
+    {
+      "id": "report_table", "group": "panel", "kind": "preview", "tool": "acade_place_db_reports_on_drawing",
+      "preview": {"dry_run": true}, "apply": {"dry_run": false},
+      "title": "Đặt bảng báo cáo", "help": "Đặt bảng lên trang đang mở, rồi lưu trang. Bảng không tự cập nhật: hãy xóa bảng cũ trước. Sau khi lưu, cần chạy cập nhật trước khi đặt thêm bảng dây hoặc cáp.",
+      "fields": [
+        {"name": "report_type", "label": "Loại bảng", "type": "choice", "required": true, "default": "BOM", "options": [
+          ["BOM", "BOM"], ["WIRE_FROM_TO", "Dây (từ - đến)"], ["TERMINAL_PLAN", "Cầu đấu"], ["CABLE_SUMMARY", "Cáp và lõi"], ["PLCIO", "I/O của PLC"]]},
+        {"name": "insert", "label": "Góc trên bên trái X; Y (mm)", "type": "point", "hint": "Để trống để đặt ở góc trên bên trái trang. Ví dụ: 25; 150"},
+        {"name": "first_row", "label": "Từ dòng", "type": "integer"},
+        {"name": "last_row", "label": "Đến dòng", "type": "integer"}
+      ]
+    },
+
+    {
+      "id": "gatekeeper", "group": "release", "kind": "read", "slow": true, "tool": "acade_electrical_audit",
+      "title": "Gatekeeper", "help": "Kiểm tra toàn bộ dự án và mọi trang đã lưu. Có thể mất vài phút. Kết quả đạt không có nghĩa là thiết kế an toàn."
+    },
+    {
+      "id": "compare", "group": "release", "kind": "read", "tool": "acade_compare_revision", "args": {"action": "compare"},
+      "title": "So sánh với bản đã phát hành", "help": "So sánh dữ liệu với bản gần nhất. Hình vẽ không được so sánh: hãy xem bằng mắt các trang được liệt kê."
+    },
+    {
+      "id": "release_check", "group": "release", "kind": "read", "slow": true, "tool": "acade_issue_package", "args": {"action": "check"},
+      "title": "1. Kiểm tra điều kiện phát hành", "help": "Tìm mọi lỗi chặn phát hành. Trước đó, hãy cập nhật dự án rồi đóng các trang. Nếu không sửa gì thêm, đóng mà không lưu. Giữ một bản vẽ trống để dùng bảng này.",
+      "fields": [{"name": "change_note", "label": "Lý do thay đổi", "type": "text", "hint": "Cần nhập từ lần phát hành thứ hai"}]
+    },
+    {
+      "id": "release_prepare", "group": "release", "kind": "confirm", "slow": true, "tool": "acade_issue_package", "args": {"action": "prepare"},
+      "title": "2. Tạo bản nháp", "help": "Tạo PDF, báo cáo, danh sách thay đổi và checklist FAT trong thư mục 03_Issued_PDF. Sau đó hãy xem mọi file trước khi duyệt.",
+      "confirm": "Một bản nháp mới sẽ được ghi vào thư mục 03_Issued_PDF của dự án đang mở. Bản vẽ không thay đổi.",
+      "fields": [{"name": "change_note", "label": "Lý do thay đổi", "type": "text", "hint": "Cần nhập từ lần phát hành thứ hai"}]
+    },
+    {
+      "id": "release_issue", "group": "release", "kind": "approve", "slow": true, "tool": "acade_issue_package", "args": {"action": "issue"},
+      "title": "3. Duyệt và phát hành", "help": "Mở file manifest.json trong thư mục bản nháp, xem mọi file, rồi tự xác nhận từng mục. Đây là bản ghi việc duyệt, không phải chữ ký điện tử.",
+      "confirm": "Bộ hồ sơ sẽ được phát hành. Tool không ghi đè hay phát hành lại phiên bản này."
+    }
+  ]
+}

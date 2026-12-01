@@ -33,6 +33,7 @@ public sealed class AutoCadBridgeApp : IExtensionApplication
         _uiDispatcher = Dispatcher.CurrentDispatcher;
         _cts = new CancellationTokenSource();
         _serverTask = Task.Run(() => RunPipeServerLoopAsync(_cts.Token));
+        Ui.PanelHost.Initialize();
     }
 
     public void Terminate()
