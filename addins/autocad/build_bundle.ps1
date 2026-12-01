@@ -7,7 +7,8 @@
   1. dotnet build -c Release (needs .NET 10 SDK + AutoCAD 2027 installed for the acmgd/acdbmgd/accoremgd references).
   2. Creates <OutDir>\Agy.AutoCadBridge.bundle\{PackageContents.xml, Contents\*.dll}.
   3. With -Install, copies the bundle to %ProgramFiles%\Autodesk\ApplicationPlugins (needs admin)
-     or, with -PerUser, to %APPDATA%\Autodesk\ApplicationPlugins (AutoCAD may ask to trust it; add to TRUSTEDPATHS).
+     or, with -PerUser, to %APPDATA%\Autodesk\ApplicationPlugins (AutoCAD may ask to trust it).
+     The bridge loads no files at run time and never changes TRUSTEDPATHS; do not add a temp folder there.
      Not %ProgramData%: on AutoCAD 2027 a bundle installed there was not loaded (AcAutoLoader gates that folder).
      Không cài vào %ProgramData%: AutoCAD 2027 không nạp bundle đặt ở đó.
      Warns about copies of the bridge in the other plug-in folders (an old DLL could load instead of the new one).

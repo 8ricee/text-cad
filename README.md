@@ -14,7 +14,7 @@ Unified repository for **AutoCAD Electrical (ACADE)**, **Autodesk Inventor**, **
   - `dfm/`, `dfam-check/`, `sendcutsend/`, `gcode/`, `bambu-labs/` — Design for Manufacturing / Additive Manufacturing, slicing, and 3D printing.
   - `urdf/`, `srdf/`, `sdf/` — Robot & simulation model authoring and validation.
 - `addins/` — In-process `.NET 10` (`net10.0-windows`) CAD Add-ins with Named Pipe JSON-RPC & atomic `Transaction` rollback:
-  - `autocad/Agy.AutoCadBridge/` — AutoCAD / ACADE 2027 `IExtensionApplication` (`\\.\pipe\agy-autocad-direct`, current-user only, network denied). Build + install: `addins/autocad/build_bundle.ps1 -Install`.
+  - `autocad/Agy.AutoCadBridge/` — AutoCAD / ACADE 2027 `IExtensionApplication` (`\\.\pipe\agy-autocad-direct`, current-user only, network denied). AutoLISP is passed in memory: no file is loaded and `TRUSTEDPATHS` is not changed. Build + install: `addins/autocad/build_bundle.ps1 -Install`. Queue tests: `dotnet run --project addins/autocad/Agy.AutoCadBridge.Tests -c Release`.
   - `inventor/Agy.InventorBridge/` — Inventor 2027 `ApplicationAddInServer` (`\\.\pipe\agy-inventor-direct`, current-user only, network denied). Build: `addins/inventor/build_addin.ps1` (`-Install -BackupDir <new folder>` to replace an installed version).
 - `mcp_servers/` — Zero-dependency Stdio → Named Pipe MCP servers:
   - `pipe_client.py` — Win32 `kernel32` Named Pipe JSON-RPC client.

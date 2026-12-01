@@ -1,5 +1,9 @@
 # Changelog
 
+## AutoCAD add-in 1.1.0 — 2026-12-01
+- **Security / Bảo mật**: the add-in no longer adds the temp folder to `TRUSTEDPATHS` and no longer writes or loads a LISP file. AutoCAD fetches each command from memory. The update does not remove an entry that 1.0.0 already saved: check `TRUSTEDPATHS` on every computer that used it. / Add-in không còn thêm thư mục tạm vào `TRUSTEDPATHS`, không ghi hay nạp file LISP. Bản cập nhật không xóa mục mà 1.0.0 đã lưu: hãy kiểm tra `TRUSTEDPATHS` trên từng máy đã dùng.
+- **Timeouts / Hết giờ**: each request has its own id. Late results cannot reach another request, a command that timed out before it started never runs, and one that had started reports `STATE UNKNOWN`. `autocad_status` returns `bridgeVersion`. / Mỗi lệnh có mã riêng: kết quả đến muộn không lẫn sang lệnh khác, lệnh hết giờ trước khi chạy sẽ không chạy nữa, lệnh đã chạy thì báo `STATE UNKNOWN`.
+
 ## v2.0.0 — 2026-11-27
 - **In-Process `.NET 10` Add-ins + Named Pipe Architecture (`Agy.AutoCadBridge` & `Agy.InventorBridge`)**: Replaced 100% of out-of-process PowerShell COM (`GetActiveObject`) and `WM_COPYDATA` bridges with in-process `.NET 10` Add-ins (`addins/autocad/Agy.AutoCadBridge`, `addins/inventor/Agy.InventorBridge`) communicating over Windows Named Pipes (`\\.\pipe\agy-autocad-direct`, `\\.\pipe\agy-inventor-direct`) via zero-dependency `mcp_servers/pipe_client.py`.
 - **Atomic Transactions & Automatic Rollback**: `autocad_draw_entities` runs inside `Database.TransactionManager.StartTransaction()` (`tr.Abort()` on error), ACADE `c:wd_*` LISP operations wrap `vla-StartUndoMark` / `vla-EndUndoMark` rollback, and Inventor mutations (`inventor_run_script` via native `IiLogicAutomation`, `inventor_update_parameters`) run inside `Inventor.Transaction` (`txn.Abort()` on error).

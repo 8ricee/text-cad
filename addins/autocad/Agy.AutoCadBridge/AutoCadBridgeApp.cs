@@ -22,8 +22,7 @@ public sealed class AutoCadBridgeApp : IExtensionApplication
 {
     public const string PipeName = "agy-autocad-direct";
     private static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
-    private static readonly object LispLock = new();
-    private static TaskCompletionSource<string>? _lispTcs;
+    private static readonly LispQueue Lisp = new();
 
     private Dispatcher? _uiDispatcher;
     private CancellationTokenSource? _cts;
@@ -41,21 +40,22 @@ public sealed class AutoCadBridgeApp : IExtensionApplication
         _cts?.Cancel();
     }
 
-    [LispFunction("agy_rpc_done")]
-    public static ResultBuffer AgyRpcDone(ResultBuffer args)
+    /// <summary>(agy_rpc_part id index): a piece of the request, or nil after the last one.</summary>
+    [LispFunction("agy_rpc_part")]
+    public static object? AgyRpcPart(ResultBuffer args)
     {
-        string payload = "OK|";
-        if (args != null)
-        {
-            var vals = args.AsArray();
-            if (vals.Length > 0 && vals[0].Value != null)
-            {
-                payload = vals[0].Value.ToString() ?? "OK|";
-            }
-        }
-        _lispTcs?.TrySetResult(payload);
-        return new ResultBuffer(new TypedValue((int)LispDataType.Text, "OK"));
+        TypedValue[] vals = args?.AsArray() ?? [];
+        return vals.Length == 2 && vals[0].Value is string id ? Lisp.Part(id, Convert.ToInt32(vals[1].Value)) : null;
     }
+
+    /// <summary>(agy_rpc_done id payload): the result of one request; T if that request was still waiting.</summary>
+    [LispFunction("agy_rpc_done")]
+    public static bool AgyRpcDone(ResultBuffer args)
+    {
+        TypedValue[] vals = args?.AsArray() ?? [];
+        return vals.Length == 2 && vals[0].Value is string id && Lisp.Complete(id, vals[1].Value?.ToString() ?? "OK|");
+    }
+
     /// <summary>
     /// Named pipe restricted to the current Windows user; clients connecting over the network (SMB) are denied.
     /// The pipe executes arbitrary AutoLISP / VB.NET, so it must never be reachable by other users or machines.
@@ -208,45 +208,33 @@ public sealed class AutoCadBridgeApp : IExtensionApplication
         if (string.IsNullOrWhiteSpace(lispExpr))
             throw new ArgumentException("LISP expression must not be empty.");
 
-        TaskCompletionSource<string> tcs;
-        lock (LispLock)
+        string id = Lisp.Add(lispExpr);
+        // AutoCAD fetches the text from memory (LispQueue), then reads and evaluates it. No file is loaded, so this does
+        // not depend on TRUSTEDPATHS and never changes it. The names are unusual because AutoLISP variables are visible
+        // to the evaluated code. An unknown or cancelled id gives no text, so nothing is evaluated.
+        string trigger =
+            "\x1b\x1b((lambda (/ _agyq_s _agyq_i _agyq_p _agyq_r) (vl-load-com) (setq _agyq_s \"\" _agyq_i 0) " +
+            $"(while (setq _agyq_p (agy_rpc_part \"{id}\" _agyq_i)) " +
+            "(setq _agyq_s (strcat _agyq_s _agyq_p) _agyq_i (1+ _agyq_i))) " +
+            "(if (> _agyq_i 0) (progn " +
+            "(setq _agyq_r (vl-catch-all-apply (function (lambda () (eval (read _agyq_s)))))) " +
+            $"(agy_rpc_done \"{id}\" (if (vl-catch-all-error-p _agyq_r) " +
+            "(strcat \"ERR|\" (vl-catch-all-error-message _agyq_r)) " +
+            "(strcat \"OK|\" (if (= (type _agyq_r) 'STR) _agyq_r (vl-princ-to-string _agyq_r))))))) (princ)))\n";
+        try
         {
-            _lispTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-            tcs = _lispTcs;
+            await _uiDispatcher!.InvokeAsync(() => RequireActiveDoc().SendStringToExecute(trigger, true, false, false));
+        }
+        catch
+        {
+            Lisp.Remove(id);
+            throw;
         }
 
-        string lspPath = Path.Combine(Path.GetTempPath(), "_agy_acade_rpc.lsp");
-        string lspPosix = lspPath.Replace('\\', '/');
-        string wrapped =
-            "(vl-load-com)\n" +
-            $"(setq _agy_res (vl-catch-all-apply (function (lambda () {lispExpr}))))\n" +
-            "(if (vl-catch-all-error-p _agy_res)\n" +
-            "  (agy_rpc_done (strcat \"ERR|\" (vl-catch-all-error-message _agy_res)))\n" +
-            "  (agy_rpc_done (strcat \"OK|\" (if (= (type _agy_res) 'STR) _agy_res (vl-princ-to-string _agy_res)))))\n" +
-            "(princ)\n";
-        File.WriteAllText(lspPath, wrapped, Utf8NoBom);
-
-        await _uiDispatcher!.InvokeAsync(() =>
-        {
-            Document doc = RequireActiveDoc();
-            string tmpDir = Path.GetTempPath().TrimEnd('\\').Replace('\\', '/');
-            string trigger =
-                $"\x1b\x1b(progn (if (not (vl-string-search \"{tmpDir.ToUpperInvariant()}\" (strcase (getvar \"TRUSTEDPATHS\")))) " +
-                $"(setvar \"TRUSTEDPATHS\" (strcat (getvar \"TRUSTEDPATHS\") \";{tmpDir}\"))) " +
-                $"(load \"{lspPosix}\"))\n";
-            doc.SendStringToExecute(trigger, true, false, false);
-        });
-
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(timeoutMs);
-        using (timeoutCts.Token.Register(() => tcs.TrySetCanceled(timeoutCts.Token)))
-        {
-            string res = await tcs.Task.ConfigureAwait(false);
-            if (res.StartsWith("ERR|", StringComparison.Ordinal))
-                throw new InvalidOperationException("AutoCAD LISP Error: " + res[4..]);
-            string value = res.StartsWith("OK|", StringComparison.Ordinal) ? res[3..] : res;
-            return new JsonObject { ["value"] = value };
-        }
+        string res = await Lisp.WaitAsync(id, timeoutMs, ct).ConfigureAwait(false);
+        if (res.StartsWith("ERR|", StringComparison.Ordinal))
+            throw new InvalidOperationException("AutoCAD LISP Error: " + res[4..]);
+        return new JsonObject { ["value"] = res.StartsWith("OK|", StringComparison.Ordinal) ? res[3..] : res };
     }
 
     private static Document RequireActiveDoc()
@@ -297,6 +285,7 @@ public sealed class AutoCadBridgeApp : IExtensionApplication
         {
             ["running"] = true,
             ["transport"] = "named-pipe-inproc-dotnet10",
+            ["bridgeVersion"] = typeof(AutoCadBridgeApp).Assembly.GetName().Version?.ToString(3),
             ["docCount"] = docs.Count,
             ["activeDocument"] = activeObj,
             ["documents"] = docArr
